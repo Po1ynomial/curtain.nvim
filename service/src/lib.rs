@@ -43,12 +43,22 @@ pub enum Origin {
     Trace,
 }
 
-/// Physical terminal cell for a concealment request. Without a cell the
-/// caller wants a full, untrimmed image (e.g. for a preview).
+/// Physical terminal cell, shared by both presentation modes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
 pub struct Cell {
     pub width: NonZeroU16,
     pub height: NonZeroU16,
+}
+
+/// Canvas bounds affect layout independently of scheduling priority.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Canvas {
+    #[default]
+    Conceal,
+    Preview,
 }
 
 pub struct Equation {
@@ -155,7 +165,7 @@ impl Snapshot {
         index: usize,
         width_pt: f64,
         size_pt: f64,
-        cell: Option<Cell>,
+        grid: Option<(Cell, Canvas)>,
     ) -> SourceResult<Option<Equation>> {
         let Some(candidate) = self.candidates.get(index) else {
             return Ok(None);
@@ -175,9 +185,9 @@ impl Snapshot {
         else {
             return Ok(None);
         };
-        // Concealment uses Typst's normal paragraph metrics. Only the full
-        // image must include ink that would extend into the line leading.
-        if cell.is_none() {
+        // Only concealment may borrow space from the paragraph's leading.
+        // Preview needs the full ascent and descent before snapping to rows.
+        if !matches!(grid, Some((_, Canvas::Conceal))) {
             styles.set(ParElem::leading, Length::zero());
         }
         styles.set(ParElem::first_line_indent, Default::default());
@@ -216,11 +226,11 @@ impl Snapshot {
         if !delayed.is_empty() {
             return Err(delayed);
         }
-        let (pixel_per_pt, bleed) = if let Some(cell) = cell {
+        let (pixel_per_pt, bleed) = if let Some((cell, canvas)) = grid {
             let multiline = self.world.source_file().text()[candidate.range.clone()].contains('\n');
             let baseline = Abs::pt(size_pt);
             let cell_width = baseline * f64::from(cell.width.get()) / f64::from(cell.height.get());
-            fit_canvas(&mut frame, baseline, cell_width, multiline);
+            fit_canvas(&mut frame, baseline, cell_width, multiline, canvas);
             let ppi = (f64::from(cell.height.get()) * 72. / size_pt)
                 .floor()
                 .max(72.);
@@ -237,12 +247,12 @@ impl Snapshot {
     }
 }
 
-/// Resize the canvas, not the glyphs. The raster bounds clip small overflows;
-/// taller math keeps whole baselines. Only multiline sources snap both axes.
-fn fit_canvas(frame: &mut Frame, baseline: Abs, cell_width: Abs, multiline: bool) {
+/// Keep the same glyph scale and horizontal extent in both modes. Only
+/// single-line concealment may clip a small overflow instead of adding a row.
+fn fit_canvas(frame: &mut Frame, baseline: Abs, cell_width: Abs, multiline: bool, canvas: Canvas) {
     let cells = |n: f64| (n - 0.001).ceil().max(1.);
     let mut size = frame.size();
-    size.y = if !multiline && size.y <= baseline * 1.5 {
+    size.y = if canvas == Canvas::Conceal && !multiline && size.y <= baseline * 1.5 {
         baseline
     } else {
         baseline * cells(size.y / baseline)

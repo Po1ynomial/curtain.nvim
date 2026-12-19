@@ -37,7 +37,7 @@ The default project root uses `vim.fs.root()` with `typst.toml`, then `.git`, th
 
 ## Editing
 
-- Move onto either `$` or anywhere between the delimiters. Curtain reveals the source in the active window and requests a full image, even when inline concealment needed to clip it. The preview uses virtual lines, fits the available width and switches sides when necessary. Moving past the closing `$` restores the cached image.
+- Move onto either `$` or anywhere between the delimiters. Curtain reveals the source in the active window and requests a full image, even when inline concealment needed to clip it. The preview uses the same type scale as concealment, adds virtual lines for overflow and fits the available window space. Moving past the closing `$` restores the cached image.
 - Typing updates the preview without a debounce timer. If Typst cannot render the edit, Curtain keeps the last successful preview for that equation, not a concealed image of the failed edit. Deleting the equation clears it. No image is available for a brand-new invalid equation.
 - Visual and Select modes reveal intersecting equations, including blockwise selections, without showing a preview. Other windows keep their own rendering and fold state.
 
@@ -56,7 +56,7 @@ cargo test --manifest-path service/Cargo.toml --release --locked
 for test in tests/*.lua; do nvim --headless --clean -l "$test" || exit 1; done
 ```
 
-The [geometry test](tests/geometry.lua) checks reference PNG and placement dimensions for 26 formulas at three terminal cell sizes. The [window](tests/plugin.lua) and [editing](tests/preview.lua) tests run the actual service and Neovim, intercepting only terminal graphics writes. Use the fixture above for a real Kitty check: `:vsplit`, `:vertical resize 45`, then `5G` to preview the sum in only the active window. See [acceptance checks](docs/acceptance.md) for UI latency, screen measurements and the large-document stress test.
+The [geometry test](tests/geometry.lua) checks concealment and preview dimensions for 26 formulas at three terminal cell sizes. The [window](tests/plugin.lua) and [editing](tests/preview.lua) tests run the actual service and Neovim, intercepting only terminal graphics writes. Use the fixture above for a real Kitty check: `:vsplit`, `:vertical resize 45`, then `5G` to preview the sum in only the active window. See [acceptance checks](docs/acceptance.md) for UI latency, screen measurements and the large-document stress test.
 
 To inspect the images from the original in-memory fixture, run `cargo run --manifest-path service/Cargo.toml --release --locked --example render`. See the [native capture experiment](docs/probe.md) for the fixture and its known limits.
 
@@ -78,9 +78,9 @@ Sample release run on Apple Silicon, Rust 1.94.0 and Neovim 0.14-dev:
 
 | Numbered equations | p50 | p95 |
 | ---: | ---: | ---: |
-| 1 | 0.37 ms | 0.49 ms |
-| 33 | 1.02 ms | 1.32 ms |
-| 129 | 3.08 ms | 3.33 ms |
-| 513 | 12.55 ms | 12.88 ms |
+| 1 | 0.35 ms | 0.40 ms |
+| 33 | 1.02 ms | 1.16 ms |
+| 129 | 3.16 ms | 3.68 ms |
+| 513 | 11.67 ms | 12.29 ms |
 
 The benchmark edits the first equation in a synthetic document and requests only that image. A large project, many demanded images, or a cold package cache can cost substantially more. All equations are conservatively invalidated by a source edit, even if only one changed.

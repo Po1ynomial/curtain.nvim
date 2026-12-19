@@ -168,7 +168,7 @@ function Session:receive(event)
     if event.asset and doc.showing[key] == event.asset.path then
       return
     end
-    if not event.cell and event.asset then
+    if event.canvas == 'preview' and event.asset then
       doc.last = { id = event.object, asset = event.asset }
     end
   else

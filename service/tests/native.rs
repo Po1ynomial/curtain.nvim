@@ -1,4 +1,4 @@
-use curtain_service::{Cell, Equation, Origin, Snapshot, world::Project};
+use curtain_service::{Canvas, Cell, Equation, Origin, Snapshot, world::Project};
 use typst::foundations::NativeElement;
 use typst::introspection::Introspector;
 use typst::layout::{Frame, FrameItem};
@@ -205,7 +205,7 @@ fn narrow_display_keeps_the_complete_equation_and_number_gutter() {
     };
     let at = |index, width| {
         snapshot
-            .layout_for(index, width, 11., Some(cell))
+            .layout_for(index, width, 11., Some((cell, Canvas::Conceal)))
             .unwrap()
             .unwrap()
     };
@@ -230,12 +230,17 @@ fn tall_inline_math_is_not_clipped_to_paragraph_leading() {
         height: 20.try_into().unwrap(),
     };
     let concealed = snapshot
-        .layout_for(0, 240., 11., Some(cell))
+        .layout_for(0, 240., 11., Some((cell, Canvas::Conceal)))
         .unwrap()
         .unwrap()
         .rasterize();
     assert_eq!(concealed.height(), 20);
-    let image = layout(&snapshot, 0).rasterize();
+    let image = snapshot
+        .layout_for(0, 240., 11., Some((cell, Canvas::Preview)))
+        .unwrap()
+        .unwrap()
+        .rasterize();
+    assert_eq!(image.width(), concealed.width());
     assert!(image.height() > concealed.height());
     let rows: Vec<_> = image
         .pixels()

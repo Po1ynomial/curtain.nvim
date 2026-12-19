@@ -94,7 +94,7 @@ local function run()
     return preview(w) and concealed(w, 1) == 2
   end, 'initial preview')
   local path, mark = preview(w)
-  assert(not mark.virt_lines_above and #mark.virt_lines >= 3, 'full image below first row')
+  assert(not mark.virt_lines_above and #mark.virt_lines == 3, 'full image below first row')
   assert(concealed(w, 0) == 0)
   edit('$mat(a,b;c,d;e,f)^$ tail')
   assert(preview(w) == path, 'syntax failure lost last image')

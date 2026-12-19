@@ -189,21 +189,27 @@ end
 ---@return string
 function View.key(item)
   local cell = item.cell
-  return table.concat(
-    { item.object, item.width_pt, item.size_pt, cell and cell.width or 0, cell and cell.height or 0 },
-    ':'
-  )
+  return table.concat({
+    item.object,
+    item.width_pt,
+    item.size_pt,
+    cell and cell.width or 0,
+    cell and cell.height or 0,
+    item.canvas or 'conceal',
+  }, ':')
 end
 
 ---@param doc curtain.Document
 ---@param obj curtain.Object
 ---@param width integer
 ---@param size integer
----@param cell? {width:integer,height:integer} Omit for full preview
-local function want(doc, obj, width, size, cell)
+---@param cell {width:integer,height:integer}
+---@param canvas 'conceal'|'preview'
+local function want(doc, obj, width, size, cell, canvas)
   -- Inline layout has natural width. Request the same key in every split.
-  local item = { object = obj.id, width_pt = obj.kind == 'inline' and 1 or width, size_pt = size, cell = cell }
-  if not cell then
+  local item =
+    { object = obj.id, width_pt = obj.kind == 'inline' and 1 or width, size_pt = size, cell = cell, canvas = canvas }
+  if canvas == 'preview' then
     item.priority = 'preview'
   end
   local key = View.key(item)
@@ -310,7 +316,7 @@ function View:draw(v, doc, active, cw, ch)
       if inside then
         -- Preview also works where the surrounding text precludes concealment.
         target = obj.extent
-        full = doc.assets[want(doc, obj, pt, self.size)]
+        full = doc.assets[want(doc, obj, pt, self.size, cell, 'preview')]
         if not full and doc.last and doc.last.id == obj.id then
           full = doc.last.asset
         end
@@ -318,7 +324,7 @@ function View:draw(v, doc, active, cw, ch)
       local lines = obj.kind == 'inline' and {} or source(v.buf, a.row, b.row)
       local kind = layout.classify(obj, lines)
       if kind then
-        local key = want(doc, obj, pt, self.size, cell)
+        local key = want(doc, obj, pt, self.size, cell, 'conceal')
         local current = v.placed[obj.id]
         local asset = doc.assets[key]
         -- Until the replacement arrives only keep an already-visible, indirect
