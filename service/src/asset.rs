@@ -44,10 +44,7 @@ impl Store {
     /// side and 4,194,304 pixels total (16 MiB for the RGBA canvas). This is
     /// not a bound on renderer scratch space, PNG encoding or concurrent work.
     pub fn publish(&self, equation: &Equation) -> io::Result<Asset> {
-        check_size(
-            equation.frame.width().to_pt(),
-            equation.frame.height().to_pt(),
-        )?;
+        check_size(equation)?;
         let image = equation.rasterize();
         let png = image.encode_png().map_err(io::Error::other)?;
 
@@ -80,11 +77,11 @@ impl Store {
     }
 }
 
-fn check_size(width_pt: f64, height_pt: f64) -> io::Result<()> {
-    // Keep in sync with Equation::rasterize: 1 pt bleed on each edge at
-    // 2 px/pt. Round up conservatively and check before any integer casts.
+fn check_size(equation: &Equation) -> io::Result<()> {
+    // Match typst-render's f32 raster scale, rounding up conservatively.
     let side = |pt: f64| {
-        let px = ((pt + 2.0) * 2.0).ceil();
+        let size = pt + 2.0 * equation.bleed.to_pt();
+        let px = (size as f32 * equation.pixel_per_pt).ceil();
         if pt.is_finite() && pt > 0.0 && px <= 8192.0 {
             Ok(px)
         } else {
@@ -94,7 +91,8 @@ fn check_size(width_pt: f64, height_pt: f64) -> io::Result<()> {
             ))
         }
     };
-    if side(width_pt)? * side(height_pt)? > 4_194_304.0 {
+    if side(equation.frame.width().to_pt())? * side(equation.frame.height().to_pt())? > 4_194_304.0
+    {
         return Err(io::Error::new(
             ErrorKind::InvalidInput,
             "equation exceeds pixel budget",
@@ -142,6 +140,8 @@ mod tests {
         Equation {
             frame: Frame::soft(Size::new(Abs::pt(width), Abs::pt(height))),
             origin: Origin::Document,
+            pixel_per_pt: 2.,
+            bleed: Abs::pt(1.),
         }
     }
 
@@ -216,11 +216,16 @@ mod tests {
 
     #[test]
     fn limits_include_bleed_and_area_before_allocation() {
-        assert!(check_size(4094., 1.).is_ok());
-        assert!(check_size(1022., 1022.).is_ok());
-        for bad in [0., -1., f64::NAN, f64::INFINITY, f64::MAX, 4094.5] {
-            assert!(check_size(bad, 1.).is_err());
-            assert!(check_size(1., bad).is_err());
+        assert!(check_size(&blank(4094., 1.)).is_ok());
+        assert!(check_size(&blank(1022., 1022.)).is_ok());
+        let mut dense = blank(2048., 1.);
+        dense.pixel_per_pt = 4.;
+        assert!(check_size(&dense).is_err());
+        dense.bleed = Abs::zero();
+        assert!(check_size(&dense).is_ok());
+        for bad in [0., -1., 1e100, 4094.5] {
+            assert!(check_size(&blank(bad, 1.)).is_err());
+            assert!(check_size(&blank(1., bad)).is_err());
         }
         let dir = tempdir().unwrap();
         let store = Store::new(dir.path().to_owned()).unwrap();

@@ -70,8 +70,12 @@ impl Task {
                 key,
             } => {
                 // Typst failures are per object, not operational service errors.
-                let outcome = match snapshot.layout(index, key.width_pt.into(), key.size_pt.into())
-                {
+                let outcome = match snapshot.layout_for(
+                    index,
+                    key.width_pt.into(),
+                    key.size_pt.into(),
+                    key.cell,
+                ) {
                     Ok(Some(equation)) => match store.publish(&equation) {
                         Ok(asset) => Outcome::Ready {
                             asset,

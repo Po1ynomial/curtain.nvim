@@ -9,7 +9,7 @@ From the repository root after building the release binary:
 ```sh
 service/target/release/curtain-service --cache-dir "$PWD/service/target/manual" <<'EOF'
 {"v":1,"id":1,"op":"open","doc":7,"revision":1,"path":"/tmp/main.typ","root":"/tmp","text":"$x$","settings":{"offline":true,"foreground":[220,220,220]}}
-{"v":1,"id":2,"op":"demand","doc":7,"revision":1,"generation":1,"items":[{"object":1,"width_pt":220,"size_pt":11,"priority":"preview"}]}
+{"v":1,"id":2,"op":"demand","doc":7,"revision":1,"generation":1,"items":[{"object":1,"width_pt":220,"size_pt":11,"cell":{"width":10,"height":20},"priority":"visible"}]}
 EOF
 ```
 
@@ -47,12 +47,16 @@ The service emits `{"v":1,"id":null,"event":"ready"}` once it accepts commands. 
 
 ## Demand and results
 
-Combine requirements from all windows showing a buffer in **one** demand. Each item has `object`, integer `width_pt` (1–4094), integer `size_pt` (1–256), and optional `priority`: `preview`, `visible` (default) or `prefetch`. Width constrains display layout; inline math uses its natural width. Identical `(object,width_pt,size_pt)` tuples are deduplicated, using the highest priority. Order is not guaranteed. The last 256 results per document generation are retained in memory.
+Combine requirements from all windows showing a buffer in **one** demand. Each item has `object`, integer `width_pt` (1–4094), integer `size_pt` (1–256), optional `cell`, and optional `priority`: `preview`, `visible` (default) or `prefetch`. `priority` affects scheduling only. Identical `(object,width_pt,size_pt,cell)` tuples are deduplicated, using the highest priority. Order is not guaranteed. The last 256 results per document generation are retained in memory.
+
+- For concealment, send `cell: {width, height}` in positive whole pixels. `size_pt` is the baseline, normally 11. The service centers single-line content up to 1.5 baselines tall in a one-baseline canvas, rounds taller content up to whole baselines and snaps multiline canvases to whole cells on both axes. Raster density is `max(72, floor(cell.height * 72 / size_pt))` PPI. No bleed is added.
+- Omit `cell` for an unrestricted image with 1 pt bleed at 144 PPI. This retains ink extending into paragraph leading, independently of any concealed version of the same object.
+- Typst lays out at natural width first. For numbered displays `width_pt` is a preferred width, never smaller than the natural frame including the number. The client fits the completed image into a narrow split. Use `width_pt: 1` for inline math to share the result between windows.
 
 A successful demand streams one `rendered` event per unique key, followed by `done`. Example shape, with an abbreviated path:
 
 ```json
-{"v":1,"id":2,"event":"rendered","doc":7,"revision":1,"generation":1,"object":1,"width_pt":220,"size_pt":11,"render_revision":1,"status":"ready","asset":{"path":"/cache/curtain/v1/….png","width":17,"height":19},"origin":"document"}
+{"v":1,"id":2,"event":"rendered","doc":7,"revision":1,"generation":1,"object":1,"width_pt":220,"size_pt":11,"cell":{"width":10,"height":20},"render_revision":1,"status":"ready","asset":{"path":"/cache/curtain/v1/….png","width":11,"height":20},"origin":"document"}
 ```
 
 - `ready`: an absolute local PNG path and actual pixel dimensions including bleed. Files are shared and must not be modified or deleted by the client. `origin` is `document` or lower-fidelity `trace`. Cross-session reuse verifies encoded content, not just source text; it saves writes rather than compilation.

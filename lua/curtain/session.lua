@@ -142,7 +142,7 @@ function Session:receive(event)
     then
       return
     end
-    local key = event.object .. ':' .. event.width_pt .. ':' .. event.size_pt
+    local key = View.key(event)
     if not doc.wanted[key] then
       return
     end

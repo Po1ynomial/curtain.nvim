@@ -48,12 +48,14 @@ end
 ---@return integer cols, integer rows
 function M.fit(kind, asset, width, cell_w, cell_h, limit)
   local cols, rows = asset.width / cell_w, asset.height / cell_h
-  local available = math.max(1, math.min(width, limit))
   if kind == 'inline' then
-    return math.min(available, cells(cols / rows)), 1
+    -- A split must not change the inline type scale. Neovim handles the
+    -- line's wrap/truncation; only the placeholder protocol limits columns.
+    return math.min(limit, cells(cols / rows)), 1
   end
 
   -- Shrink both axes together before rounding to whole cells.
+  local available = math.max(1, math.min(width, limit))
   local scale = math.min(1, available / cols, limit / rows)
   return cells(cols * scale), cells(rows * scale)
 end

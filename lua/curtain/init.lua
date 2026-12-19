@@ -8,7 +8,7 @@ local M = {}
 ---@field offline? boolean Disable package downloads
 ---@field inputs? table<string,string> String-valued sys.inputs
 ---@field root? fun(buf:integer, path:string):string? Resolve absolute project root
----@field size_pt? integer Default scales with the terminal cell height
+---@field size_pt? integer Editor math baseline in points (default 11)
 
 local plugin = vim.fs.abspath(vim.fs.dirname(debug.getinfo(1, 'S').source:sub(2)) .. '/../..')
 local provider = api.nvim_create_namespace('curtain.redraw')

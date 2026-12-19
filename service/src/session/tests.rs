@@ -100,6 +100,7 @@ fn neither_a_late_completion_nor_an_error_can_retire_a_new_revision() {
         object: 1,
         width_pt: 160,
         size_pt: 11,
+        cell: None,
     };
     session
         .finish(

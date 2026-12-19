@@ -57,7 +57,7 @@ end
 
 eq({ 5, 1 }, fit('inline', 90, 40, 80, 100))
 eq({ 4, 1 }, fit('inline', 20, 10, 80, 100))
-eq({ 7, 1 }, fit('inline', 200, 10, 7, 100))
+eq({ 40, 1 }, fit('inline', 200, 10, 7, 100))
 eq({ 3, 1 }, fit('inline', 200, 10, 80, 3))
 eq({ 10, 3 }, fit('isolated', 100, 60, 80, 100))
 eq({ 8, 2 }, fit('isolated', 400, 200, 8, 100))

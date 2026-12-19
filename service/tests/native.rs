@@ -1,4 +1,4 @@
-use curtain_service::{Equation, Origin, Snapshot, world::Project};
+use curtain_service::{Cell, Equation, Origin, Snapshot, world::Project};
 use typst::foundations::NativeElement;
 use typst::introspection::Introspector;
 use typst::layout::{Frame, FrameItem};
@@ -193,10 +193,50 @@ fn same_span_picks_up_a_style_only_edit() {
 }
 
 #[test]
+fn narrow_display_keeps_the_complete_equation_and_number_gutter() {
+    let formula = "$ x_1 + x_2 + x_3 + x_4 + x_5 + x_6 + x_7 + x_8 + x_9 + x_10 $";
+    let project = Project::from_text(&format!(
+        "{formula}\n#set math.equation(numbering: \"(1)\")\n{formula}"
+    ));
+    let snapshot = Snapshot::compile(&project);
+    let cell = Cell {
+        width: 7.try_into().unwrap(),
+        height: 13.try_into().unwrap(),
+    };
+    let at = |index, width| {
+        snapshot
+            .layout_for(index, width, 11., Some(cell))
+            .unwrap()
+            .unwrap()
+    };
+    let plain = at(0, 178.);
+    let numbered = at(1, 178.);
+    for eq in [&plain, &numbered] {
+        assert!(eq.frame.width().to_pt() > 178.);
+        assert!(text(&eq.frame).contains("10"));
+    }
+    assert!(text(&numbered.frame).contains("(1)"));
+    assert!(numbered.frame.width() > plain.frame.width());
+    assert_eq!(at(0, 456.).frame.width(), plain.frame.width());
+    assert_eq!(at(1, 456.).frame.width().to_pt(), 456.);
+}
+
+#[test]
 fn tall_inline_math_is_not_clipped_to_paragraph_leading() {
     let project = Project::from_text("$frac(1, sqrt(2))$");
     let snapshot = Snapshot::compile(&project);
+    let cell = Cell {
+        width: 10.try_into().unwrap(),
+        height: 20.try_into().unwrap(),
+    };
+    let concealed = snapshot
+        .layout_for(0, 240., 11., Some(cell))
+        .unwrap()
+        .unwrap()
+        .rasterize();
+    assert_eq!(concealed.height(), 20);
     let image = layout(&snapshot, 0).rasterize();
+    assert!(image.height() > concealed.height());
     let rows: Vec<_> = image
         .pixels()
         .chunks_exact(image.width() as usize)

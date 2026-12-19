@@ -7,14 +7,16 @@ mod trace;
 pub mod world;
 
 use std::collections::HashMap;
+use std::num::NonZeroU16;
 
 use comemo::Track;
 use typst::World;
 use typst::diag::{SourceResult, bail};
 use typst::engine::{Engine, Route, Sink, Traced};
-use typst::foundations::{Content, Smart, StyleChain, Styles, Target, TargetElem};
+use typst::foundations::{Content, Selector, Smart, StyleChain, Styles, Target, TargetElem};
 use typst::introspection::{EmptyIntrospector, Introspector, Locator, LocatorLink};
-use typst::layout::{Abs, Axes, Frame, Length, Region, Sides, Size};
+use typst::layout::{Abs, Axes, FixedAlignment, Frame, Length, Region, Sides, Size};
+use typst::math::EquationElem;
 use typst::model::ParElem;
 use typst::syntax::Span;
 use typst::text::{TextElem, TextSize};
@@ -41,9 +43,19 @@ pub enum Origin {
     Trace,
 }
 
+/// Physical terminal cell for a concealment request. Without a cell the
+/// caller wants a full, untrimmed image (e.g. for a preview).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+pub struct Cell {
+    pub width: NonZeroU16,
+    pub height: NonZeroU16,
+}
+
 pub struct Equation {
     pub frame: Frame,
     pub origin: Origin,
+    pixel_per_pt: f32,
+    bleed: Abs,
 }
 
 /// Keep the introspector paired with the layout callback that captured its location.
@@ -52,6 +64,7 @@ struct LayoutInput<'a> {
     content: Content,
     styles: Styles,
     measurement: Option<LocatorLink<'a>>,
+    numbered: bool,
     origin: Origin,
 }
 
@@ -91,7 +104,12 @@ impl Snapshot {
                 // absent capture might be hidden or replaced by a show rule.
                 let capture = self.captures.get(&span)?.as_ref()?;
                 let intro = document.introspector().as_ref();
-                intro.position(capture.location)?;
+                let elem = intro.query_first(&Selector::Location(capture.location))?;
+                let numbered = elem.to_packed::<EquationElem>().is_some_and(|eq| {
+                    eq.numbering
+                        .get_ref(StyleChain::new(&capture.styled.styles))
+                        .is_some()
+                });
                 Some(LayoutInput {
                     intro,
                     content: capture.styled.child.clone(),
@@ -99,6 +117,7 @@ impl Snapshot {
                     // Use Typst's measure() path: a fresh synthetic tree would
                     // resolve nested page-sensitive numbering against page 1.
                     measurement: Some(LocatorLink::measure(capture.location, span)),
+                    numbered,
                     origin: Origin::Document,
                 })
             }
@@ -113,6 +132,7 @@ impl Snapshot {
                     content,
                     styles,
                     measurement: None,
+                    numbered: false,
                     origin: Origin::Trace,
                 })
             }
@@ -126,6 +146,17 @@ impl Snapshot {
         width_pt: f64,
         size_pt: f64,
     ) -> SourceResult<Option<Equation>> {
+        self.layout_for(index, width_pt, size_pt, None)
+    }
+
+    /// Use the same captured content for grid-bound and unrestricted images.
+    pub fn layout_for(
+        &self,
+        index: usize,
+        width_pt: f64,
+        size_pt: f64,
+        cell: Option<Cell>,
+    ) -> SourceResult<Option<Equation>> {
         let Some(candidate) = self.candidates.get(index) else {
             return Ok(None);
         };
@@ -138,23 +169,23 @@ impl Snapshot {
             content,
             mut styles,
             measurement,
+            numbered,
             origin,
         }) = self.input(span)
         else {
             return Ok(None);
         };
-        // An inline formula can normally borrow space from the paragraph's
-        // leading. An isolated transparent image has no such extra space.
-        styles.set(ParElem::leading, Length::zero());
+        // Concealment uses Typst's normal paragraph metrics. Only the full
+        // image must include ink that would extend into the line leading.
+        if cell.is_none() {
+            styles.set(ParElem::leading, Length::zero());
+        }
         styles.set(ParElem::first_line_indent, Default::default());
         styles.set(ParElem::hanging_indent, Length::zero());
         styles.set(TextElem::size, TextSize(Abs::pt(size_pt).into()));
-        let width = if candidate.block {
-            Abs::pt(width_pt)
-        } else {
-            Abs::inf()
-        };
-        let region = Region::new(Size::new(width, Abs::inf()), Axes::splat(false));
+        let locator = measurement
+            .as_ref()
+            .map_or_else(Locator::root, Locator::link);
         let world: &dyn World = &self.world;
         let mut sink = Sink::new();
         let trace = Traced::default();
@@ -166,30 +197,68 @@ impl Snapshot {
             sink: sink.track_mut(),
             route: Route::default(),
         };
-        let frame = typst_layout::layout_frame(
-            &mut engine,
-            &content,
-            measurement
-                .as_ref()
-                .map_or_else(Locator::root, Locator::link),
-            StyleChain::new(&styles),
-            region,
-        )?;
+        let mut layout = |width| {
+            typst_layout::layout_frame(
+                &mut engine,
+                &content,
+                locator.relayout(),
+                StyleChain::new(&styles),
+                Region::new(Size::new(width, Abs::inf()), Axes::splat(false)),
+            )
+        };
+        // With infinite width Typst reserves the number and its gutter on
+        // both sides. A finite region smaller than that clips the formula.
+        let mut frame = layout(Abs::inf())?;
+        if candidate.block && numbered && frame.width() < Abs::pt(width_pt) {
+            frame = layout(Abs::pt(width_pt))?;
+        }
         let delayed = sink.delayed();
         if !delayed.is_empty() {
             return Err(delayed);
         }
-        Ok(Some(Equation { frame, origin }))
+        let (pixel_per_pt, bleed) = if let Some(cell) = cell {
+            let multiline = self.world.source_file().text()[candidate.range.clone()].contains('\n');
+            let baseline = Abs::pt(size_pt);
+            let cell_width = baseline * f64::from(cell.width.get()) / f64::from(cell.height.get());
+            fit_canvas(&mut frame, baseline, cell_width, multiline);
+            let ppi = (f64::from(cell.height.get()) * 72. / size_pt)
+                .floor()
+                .max(72.);
+            (ppi as f32 / 72., Abs::zero())
+        } else {
+            (2., Abs::pt(1.))
+        };
+        Ok(Some(Equation {
+            frame,
+            origin,
+            pixel_per_pt,
+            bleed,
+        }))
     }
 }
 
+/// Resize the canvas, not the glyphs. The raster bounds clip small overflows;
+/// taller math keeps whole baselines. Only multiline sources snap both axes.
+fn fit_canvas(frame: &mut Frame, baseline: Abs, cell_width: Abs, multiline: bool) {
+    let cells = |n: f64| (n - 0.001).ceil().max(1.);
+    let mut size = frame.size();
+    size.y = if !multiline && size.y <= baseline * 1.5 {
+        baseline
+    } else {
+        baseline * cells(size.y / baseline)
+    };
+    if multiline {
+        size.x = cell_width * cells(size.x / cell_width);
+    }
+    frame.resize(size, Axes::splat(FixedAlignment::Center));
+}
+
 impl Equation {
-    /// Rasterize at twice the logical resolution on a transparent background.
+    /// Rasterize on a transparent background using the layout's density.
     pub fn rasterize(&self) -> tiny_skia::Pixmap {
         let page = Page {
             frame: self.frame.clone(),
-            // Leave a small transparent margin for glyph overhang and rounding.
-            bleed: Sides::splat(Abs::pt(1.)),
+            bleed: Sides::splat(self.bleed),
             fill: Smart::Custom(None),
             numbering: None,
             supplement: Content::empty(),
@@ -198,7 +267,7 @@ impl Equation {
         typst_render::render(
             &page,
             &typst_render::RenderOptions {
-                pixel_per_pt: Scalar::new(2.),
+                pixel_per_pt: Scalar::new(self.pixel_per_pt.into()),
                 render_bleed: true,
             },
         )

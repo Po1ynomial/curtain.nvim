@@ -21,7 +21,7 @@ require('curtain').setup({
   offline = false,    -- set true to prevent package downloads
   inputs = {},        -- string-valued Typst sys.inputs
   -- service = '/absolute/path/to/curtain-service',
-  -- size_pt = 11,    -- otherwise derived from terminal cell height
+  size_pt = 11,       -- math baseline in points; raster density follows cell height
   -- root = function(buf, path) return '/absolute/project/root' end,
 })
 ```
@@ -37,7 +37,8 @@ The default project root uses `vim.fs.root()` with `typst.toml`, then `.git`, th
 
 ## Presentation and limits
 
-- Single-line inline math uses one screen row. Standalone display equations are centered and fitted to the window, including multiline equations. For single-line displays with text on one side, the image goes above a suffix or below a prefix. Labels remain text.
+- Inline concealment uses a one-row image grid. Small vertical overflows are clipped rather than shrinking the glyphs. Splits share the same inline size; normal Neovim line wrapping or truncation still applies.
+- Standalone displays are centered and proportionally fitted to the window. Typst measures the complete equation, including the number and gutter, before any width constraint is applied. For single-line displays with text on one side, the image goes above a suffix or below a prefix. Labels remain text.
 - Multiline inline equations, displays surrounded by text on both sides and multiline displays with mixed boundaries remain source. Folded equations are skipped. An unavailable render never conceals the source.
 - The [Lua session](lua/curtain/session.lua) combines viewport demand across windows. Each [window](lua/curtain/view.lua) uses a scoped extmark namespace with local `conceallevel=2` and `concealcursor=nivc`. The [Kitty backend](lua/curtain/kitty.lua) shares identical image grids and deletes unused ones.
 - This is the Milestone 2 graphical client. Live preview while editing and selection-specific reveal are not implemented yet. Only Typst math is supported.
@@ -49,7 +50,7 @@ cargo test --manifest-path service/Cargo.toml --release --locked
 for test in tests/*.lua; do nvim --headless --clean -l "$test" || exit 1; done
 ```
 
-The graphical integration test runs the actual service and checks Neovim windows and extmarks, intercepting terminal writes. Use the fixture above for a real Kitty check: `:vsplit`, `:vertical resize 45`, then `5G` to reveal the sum in only the active window.
+The [geometry test](tests/geometry.lua) checks reference PNG and placement dimensions for 26 formulas at three terminal cell sizes. The graphical integration test runs the actual service and checks Neovim windows and extmarks, intercepting terminal writes. Use the fixture above for a real Kitty check: `:vsplit`, `:vertical resize 45`, then `5G` to reveal the sum in only the active window.
 
 To inspect the images from the original in-memory fixture, run `cargo run --manifest-path service/Cargo.toml --release --locked --example render`. See the [native capture experiment](docs/probe.md) for the fixture and its known limits.
 

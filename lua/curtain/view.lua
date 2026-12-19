@@ -48,7 +48,7 @@ local layout = require('curtain.layout')
 ---@class curtain.View
 ---@field windows table<integer,curtain.Window>
 ---@field graphics curtain.Graphics
----@field size? integer
+---@field size integer
 local View = {}
 View.__index = View
 
@@ -57,7 +57,7 @@ local options = { conceallevel = 2, concealcursor = 'nivc' }
 ---@param size? integer
 ---@return curtain.View
 function View.new(size)
-  return setmetatable({ windows = {}, graphics = kitty.new(), size = size }, View)
+  return setmetatable({ windows = {}, graphics = kitty.new(), size = size or 11 }, View)
 end
 
 ---@param win integer
@@ -176,15 +176,27 @@ local function folded(first, last)
   return false
 end
 
+---Share a result only when both the layout and raster density match.
+---@param item table Demand item or rendered event
+---@return string
+function View.key(item)
+  local cell = item.cell
+  return table.concat(
+    { item.object, item.width_pt, item.size_pt, cell and cell.width or 0, cell and cell.height or 0 },
+    ':'
+  )
+end
+
 ---@param doc curtain.Document
 ---@param obj curtain.Object
 ---@param width integer
 ---@param size integer
-local function want(doc, obj, width, size)
+---@param cell {width:integer,height:integer}
+local function want(doc, obj, width, size, cell)
   -- Inline layout has natural width. Request the same key in every split.
-  local pt = obj.kind == 'inline' and 1 or width
-  local key = obj.id .. ':' .. pt .. ':' .. size
-  doc.wanted[key] = { object = obj.id, width_pt = pt, size_pt = size }
+  local item = { object = obj.id, width_pt = obj.kind == 'inline' and 1 or width, size_pt = size, cell = cell }
+  local key = View.key(item)
+  doc.wanted[key] = item
   return key
 end
 
@@ -249,8 +261,8 @@ function View:draw(v, doc, active, cw, ch)
   end
   local info = vim.fn.getwininfo(v.win)[1]
   local width = math.max(1, info.width - info.textoff)
-  local pt = math.min(4094, math.max(1, math.floor(width * cw / 2) - 2))
-  local size = self.size or math.max(1, math.min(256, math.floor(ch * 0.55 + 0.5)))
+  local cell = { width = cw, height = ch }
+  local pt = math.min(4094, math.max(1, math.floor(width * self.size * cw / ch + 0.5)))
   local cursor = api.nvim_win_get_cursor(v.win)
   local keep = {}
   for i = first_visible(doc.objects, info.topline - 1), #doc.objects do
@@ -263,7 +275,7 @@ function View:draw(v, doc, active, cw, ch)
       local lines = source(v.buf, a.row, b.row)
       local kind = layout.classify(obj, lines)
       if kind then
-        local key = want(doc, obj, pt, size)
+        local key = want(doc, obj, pt, self.size, cell)
         local current = v.placed[obj.id]
         local asset = doc.assets[key]
         -- Until the replacement arrives only keep an already-visible, indirect
@@ -304,6 +316,7 @@ function View:update(docs)
   end
   self.graphics:begin()
   local cw, ch = self.graphics:cell()
+  cw, ch = math.max(1, math.floor(cw + 0.5)), math.max(1, math.floor(ch + 0.5))
   local active = api.nvim_get_current_win()
   for win, buf in pairs(visible) do
     local v = self.windows[win] or self:acquire(win, buf)
