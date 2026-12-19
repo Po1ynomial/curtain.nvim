@@ -1,0 +1,18 @@
+[package]
+name = "curtain-probe"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+publish = false
+
+[dependencies]
+comemo = "0.5"
+tiny-skia = "0.12"
+typst = "=0.15.1"
+typst-eval = "=0.15.1"
+typst-kit = { version = "=0.15.1", default-features = false, features = ["embedded-fonts"] }
+typst-layout = "=0.15.1"
+typst-render = "=0.15.1"
+
+[profile.dev]
+debug = 0

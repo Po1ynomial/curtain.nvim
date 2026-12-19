@@ -1,0 +1,233 @@
+use curtain_probe::{Equation, Origin, Snapshot, world::Project};
+use typst::foundations::NativeElement;
+use typst::introspection::Introspector;
+use typst::layout::{Frame, FrameItem};
+use typst::math::EquationElem;
+use typst_layout::PagedDocument;
+
+fn text(frame: &Frame) -> String {
+    let mut result = String::new();
+    for (_, item) in frame.items() {
+        match item {
+            FrameItem::Group(group) => result.push_str(&text(&group.frame)),
+            FrameItem::Text(run) => result.push_str(&run.text),
+            _ => {}
+        }
+    }
+    result
+}
+
+fn layout(snapshot: &Snapshot, index: usize) -> Equation {
+    snapshot.layout(index, 240., 11.).unwrap().unwrap()
+}
+
+fn fixture() -> Project {
+    let mut project = Project::from_text(include_str!("../fixtures/probe.typ"));
+    project.insert(
+        "/lib/notation.typ",
+        include_str!("../fixtures/notation.typ"),
+    );
+    project
+}
+
+#[test]
+fn frame_annotations_do_not_change_the_document() {
+    for project in [
+        fixture(),
+        Project::from_text(
+            "#set page(width: 130pt, height: 120pt, margin: 8pt)\n#let s = [An $x$ next to $y$ with other text.]\n#s #s #s #s #s #s #s #s",
+        ),
+    ] {
+        let original = typst::compile::<PagedDocument>(&project.uninstrumented())
+            .output
+            .unwrap();
+        let snapshot = Snapshot::compile(&project);
+        let actual = snapshot.document().as_ref().unwrap();
+        let equations = |doc: &PagedDocument| {
+            let intro: &dyn Introspector = doc.introspector().as_ref();
+            intro
+                .query(&EquationElem::ELEM.select())
+                .iter()
+                .map(|e| (e.span(), e.location()))
+                .collect::<Vec<_>>()
+        };
+        assert!(!equations(&original).is_empty());
+        assert_eq!(equations(&original), equations(actual));
+        assert_eq!(original.pages().len(), actual.pages().len());
+        for (a, b) in original.pages().iter().zip(actual.pages()) {
+            let before = typst_render::render(a, &Default::default());
+            let after = typst_render::render(b, &Default::default());
+            assert_eq!(a.frame.size(), b.frame.size());
+            assert!(
+                before.data() == after.data(),
+                "instrumentation changed pixels"
+            );
+        }
+    }
+}
+
+#[test]
+fn numbered_equations_keep_real_counter_and_inherited_styles() {
+    let project = fixture();
+    let snapshot = Snapshot::compile(&project);
+    snapshot.document().as_ref().unwrap();
+    assert_eq!(snapshot.candidates().len(), 5);
+    for (index, number) in [(1, "(1)"), (2, "Eq.11"), (3, "(12)")] {
+        for width in [140., 280.] {
+            let eq = snapshot.layout(index, width, 11.).unwrap().unwrap();
+            assert_eq!(eq.origin, Origin::Document);
+            assert_eq!(eq.frame.width().to_pt(), width);
+            let value = text(&eq.frame).replace(' ', "");
+            assert!(value.contains(number), "expected {number} in {value:?}");
+            let image = eq.rasterize();
+            assert!(image.pixels().iter().any(|pixel| pixel.alpha() == 0));
+            assert!(image.pixels().iter().any(|p| p.blue() > p.red()));
+        }
+    }
+    let unnumbered = layout(&snapshot, 4);
+    assert!(unnumbered.frame.width().to_pt() < 200.);
+    assert!(text(&layout(&snapshot, 2).frame).contains('7'));
+    assert!(text(&layout(&snapshot, 3).frame).contains('4'));
+}
+
+#[test]
+fn same_source_stays_available_on_memo_hits_and_after_counter_edits() {
+    let mut project =
+        Project::from_text("#set math.equation(numbering: \"(1)\")\n$ x $\n#pagebreak()\n$ y $");
+    for _ in 0..4 {
+        let snapshot = Snapshot::compile(&project);
+        assert!(text(&layout(&snapshot, 1).frame).contains("(2)"));
+    }
+    let pos = project.source_file().text().find("$ x").unwrap();
+    project.edit(pos..pos, "$ a $\n");
+    for _ in 0..3 {
+        let snapshot = Snapshot::compile(&project);
+        assert!(text(&layout(&snapshot, 2).frame).contains("(3)"));
+    }
+}
+
+#[test]
+fn dependency_edit_changes_pixels_without_changing_source() {
+    let mut project = fixture();
+    let original = layout(&Snapshot::compile(&project), 0).rasterize();
+    project.insert("/lib/notation.typ", "#let velocity = $sqrt(12345)$");
+    let updated = layout(&Snapshot::compile(&project), 0).rasterize();
+    assert!(updated.width() > original.width());
+}
+
+#[test]
+fn editor_size_overrides_document_size() {
+    let project = Project::from_text("#set text(size: 24pt)\n$frac(1, 22)$");
+    let snapshot = Snapshot::compile(&project);
+    let small = layout(&snapshot, 0);
+    let big = snapshot.layout(0, 240., 22.).unwrap().unwrap();
+    assert!((big.frame.width().to_pt() / small.frame.width().to_pt() - 2.).abs() < 0.01);
+}
+
+#[test]
+fn fallback_respects_reachability_in_an_invalid_document() {
+    let project = Project::from_text("#let k = 42\n$ #k $\n#missing\n$ y $");
+    let snapshot = Snapshot::compile(&project);
+    assert!(snapshot.document().is_err());
+    let recovered = layout(&snapshot, 0);
+    assert_eq!(recovered.origin, Origin::Trace);
+    assert!(text(&recovered.frame).contains("42"));
+    assert!(snapshot.layout(1, 240., 11.).unwrap().is_none());
+}
+
+#[test]
+fn counter_includes_generated_equations_but_not_unnumbered_ones() {
+    let project = Project::from_text(
+        r#"
+#set math.equation(numbering: "(1)")
+#for i in range(3) [$ #i $]
+#[
+  #set math.equation(numbering: none)
+  $ x $
+]
+$ y $
+"#,
+    );
+    let snapshot = Snapshot::compile(&project);
+    snapshot.document().as_ref().unwrap();
+    assert_eq!(snapshot.candidates().len(), 2);
+    assert!(!text(&layout(&snapshot, 0).frame).contains('('));
+    assert!(text(&layout(&snapshot, 1).frame).contains("(4)"));
+}
+
+#[test]
+fn contextual_number_uses_document_location_not_editor_page() {
+    let project = Project::from_text(
+        r#"
+#set math.equation(numbering: n => context [P#counter(page).get().first():#n])
+$ a $
+#pagebreak()
+$ b $
+"#,
+    );
+    let snapshot = Snapshot::compile(&project);
+    let pages = snapshot.document().as_ref().unwrap().pages();
+    for (i, expected) in ["P1:1", "P2:2"].into_iter().enumerate() {
+        assert!(text(&pages[i].frame).contains(expected));
+        let value = text(&layout(&snapshot, i).frame);
+        assert!(
+            value.contains(expected),
+            "{expected} not found in {value:?}"
+        );
+    }
+}
+
+#[test]
+fn same_span_picks_up_a_style_only_edit() {
+    let mut project = Project::from_text("#show math.equation: set text(fill: red)\n$x$");
+    let first = Snapshot::compile(&project);
+    let span = first.candidates()[0].span;
+    let red = layout(&first, 0).rasterize();
+    let pos = project.source_file().text().find("red").unwrap();
+    project.edit(pos..pos + 3, "blue");
+    let second = Snapshot::compile(&project);
+    assert_eq!(second.candidates()[0].span, span);
+    let blue = layout(&second, 0).rasterize();
+    assert!(red.pixels().iter().any(|p| p.red() > p.blue()));
+    assert!(blue.pixels().iter().any(|p| p.blue() > p.red()));
+}
+
+#[test]
+fn tall_inline_math_is_not_clipped_to_paragraph_leading() {
+    let project = Project::from_text("$frac(1, sqrt(2))$");
+    let snapshot = Snapshot::compile(&project);
+    let image = layout(&snapshot, 0).rasterize();
+    let rows: Vec<_> = image
+        .pixels()
+        .chunks_exact(image.width() as usize)
+        .collect();
+    assert!(rows.first().unwrap().iter().all(|p| p.alpha() == 0));
+    assert!(rows.last().unwrap().iter().all(|p| p.alpha() == 0));
+    assert!(image.pixels().iter().any(|p| p.alpha() > 0));
+}
+
+#[test]
+fn native_capture_does_not_include_surrounding_show_rule_decorations() {
+    let project = Project::from_text("#show math.equation: it => box(fill: red, it)\n$x$");
+    let snapshot = Snapshot::compile(&project);
+    let page = &snapshot.document().as_ref().unwrap().pages()[0];
+    let original = typst_render::render(page, &Default::default());
+    assert!(original.pixels().iter().any(|p| p.red() > p.blue()));
+    // This is the boundary of the technique, not a claim of show-rule parity.
+    let isolated = layout(&snapshot, 0).rasterize();
+    assert!(!isolated.pixels().iter().any(|p| p.red() > p.blue()));
+}
+
+#[test]
+fn no_arbitrary_capture_for_reused_or_replaced_content() {
+    for source in [
+        "#let twice(x) = [#x #x]\n#twice[$x$]",
+        "#show math.equation: it => [omitted]\n$x$",
+    ] {
+        let project = Project::from_text(source);
+        let snapshot = Snapshot::compile(&project);
+        snapshot.document().as_ref().unwrap();
+        assert_eq!(snapshot.candidates().len(), 1);
+        assert!(snapshot.layout(0, 240., 11.).unwrap().is_none(), "{source}");
+    }
+}
