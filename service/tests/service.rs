@@ -208,6 +208,47 @@ fn overlays_and_disk_revalidation_change_assets_but_not_editor_identity() {
     assert_eq!(fs::read(png(&first)).unwrap(), old_png);
 }
 
+#[cfg(unix)]
+#[test]
+fn linked_preamble_tracks_edits_through_the_link_and_the_external_target() {
+    use std::os::unix::fs::symlink;
+    let mut c = Client::start();
+    let paper = c.dir.path().join("paper");
+    fs::create_dir(&paper).unwrap();
+    let target = c.dir.path().join("shared.typ");
+    let link = paper.join("preamble.typ");
+    fs::write(&target, "#let k = 1").unwrap();
+    symlink("../shared.typ", &link).unwrap();
+    let main = &c.request(json!({"op":"open", "doc":1, "revision":1,
+        "root":paper, "path":paper.join("main.typ"), "settings":{"offline":true},
+        "text":"#import \"preamble.typ\": k\n$#k$"}))[0];
+    let disk = c.render(main);
+    let original = png(&disk);
+    let mut edited = None;
+    for file in ["shared.typ", "paper/preamble.typ"] {
+        let opened = c.open(2, file, "#let k = 2");
+        assert_eq!(opened[1]["doc"], 1);
+        assert!(opened[1]["id"].is_null());
+        let second = c.render(&opened[1]);
+        assert_ne!(png(&second), original);
+        let changed = c.request(json!({"op":"edit", "doc":2, "base":10, "revision":11,
+            "first":0, "last":1, "lines":["#let k = 3"]}));
+        let third = c.render(&changed[1]);
+        assert_ne!(png(&third), png(&second));
+        assert_eq!(
+            edited.get_or_insert_with(|| png(&third).to_owned()),
+            png(&third)
+        );
+        let closed = c.request(json!({"op":"close", "doc":2}));
+        assert_eq!(png(&c.render(&closed[0])), original);
+    }
+    fs::remove_file(&link).unwrap();
+    fs::write(c.dir.path().join("other.typ"), "#let k = 3").unwrap();
+    symlink("../other.typ", link).unwrap();
+    let refreshed = c.request(json!({"op":"revalidate"}));
+    assert_eq!(png(&c.render(&refreshed[0])), edited.unwrap());
+}
+
 #[test]
 fn concurrent_projects_with_identical_virtual_paths_do_not_share_imports() {
     let mut c = Client::start();

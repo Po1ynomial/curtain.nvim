@@ -121,20 +121,22 @@ impl Project {
         overlays: HashMap<PathBuf, Source>,
         env: &Environment,
     ) -> Self {
-        let overlays = overlays
-            .into_iter()
+        let buffers = overlays
+            .iter()
             .filter_map(|(path, source)| {
-                let id = file_id(&root, &path).ok()?;
-                Some((id, Overlay::new(source)))
+                let id = file_id(&root, path).ok()?;
+                Some((id, Overlay::new(source.clone())))
             })
             .collect();
         Self {
             main,
-            overlays: Arc::new(overlays),
+            overlays: Arc::new(buffers),
             library: env.library.clone(),
             fonts: env.fonts,
             disk: Some(Arc::new(FileStore::new(Disk {
                 root,
+                overlays,
+                aliases: OnceLock::new(),
                 packages: env.packages.clone(),
                 download: env.download,
                 dependencies: Mutex::default(),
@@ -143,8 +145,8 @@ impl Project {
         }
     }
 
-    /// Attempted dependencies, including missing files and used overlays. Keep
-    /// lexical paths for matching editor buffers, not resolved symlink targets.
+    /// Track the requested path even on failure, plus the resolved target and
+    /// the editor's spelling of any overlay used to serve it.
     pub fn dependencies(&self) -> Vec<PathBuf> {
         let Some(files) = &self.disk else {
             return vec![];
@@ -225,6 +227,8 @@ fn project_id(path: &str) -> FileId {
 
 struct Disk {
     root: PathBuf,
+    overlays: HashMap<PathBuf, Source>,
+    aliases: OnceLock<HashMap<PathBuf, PathBuf>>,
     packages: Arc<SystemPackages>,
     download: bool,
     dependencies: Mutex<BTreeSet<PathBuf>>,
@@ -232,6 +236,27 @@ struct Disk {
 }
 
 impl Disk {
+    /// Match only targets reached through a project path. Try the real path
+    /// first, and avoid resolving unrelated buffers on every keystroke when
+    /// a document needs no disk reads.
+    fn overlay(&self, target: &Path) -> Option<(&PathBuf, &Source)> {
+        if let Some(entry) = self.overlays.get_key_value(target) {
+            return Some(entry);
+        }
+        let aliases = self.aliases.get_or_init(|| {
+            let mut paths: Vec<_> = self.overlays.keys().collect();
+            paths.sort_unstable();
+            let mut aliases = HashMap::new();
+            for path in paths {
+                if let Ok(real) = path.canonicalize() {
+                    aliases.entry(real).or_insert_with(|| path.clone());
+                }
+            }
+            aliases
+        });
+        self.overlays.get_key_value(aliases.get(target)?)
+    }
+
     fn record(&self, root: &Path, id: FileId) -> FileResult<PathBuf> {
         if !root.is_absolute() {
             return Err(FileError::AccessDenied);
@@ -263,11 +288,25 @@ impl FileLoader for Disk {
         };
         let path = self.record(root, id)?;
         let error = |err| FileError::from_io(err, &path);
-        // Virtual paths prevent lexical escapes, but not symlinks. Check and
-        // read the resolved target, also for files inside installed packages.
         let target = path.canonicalize().map_err(error)?;
-        if !target.starts_with(root.canonicalize().map_err(error)?) {
-            return Err(FileError::AccessDenied);
+        match id.root() {
+            VirtualRoot::Project => {
+                // Typst confines the virtual path, not the symlink destination.
+                // FileStore parses these bytes under the original FileId so
+                // relative imports still resolve beside the link.
+                let overlay = self.overlay(&target);
+                let mut deps = self.dependencies.lock().unwrap();
+                deps.insert(target.clone());
+                if let Some((alias, source)) = overlay {
+                    deps.insert(alias.clone());
+                    return Ok(Bytes::from_string(source.clone()));
+                }
+            }
+            VirtualRoot::Package(_) => {
+                if !target.starts_with(root.canonicalize().map_err(error)?) {
+                    return Err(FileError::AccessDenied);
+                }
+            }
         }
         let meta = fs::metadata(&target).map_err(error)?;
         if meta.is_dir() {
@@ -360,7 +399,7 @@ mod tests {
     #[test]
     fn first_read_pins_both_representations_and_failures_across_clones() {
         let dir = tempdir().unwrap();
-        let root = dir.path();
+        let root = &dir.path().canonicalize().unwrap();
         let first = project(root);
         let clone = first.clone();
         let a = project_id("a.typ");
@@ -390,7 +429,7 @@ mod tests {
     #[test]
     fn overlay_ids_are_relative_to_the_importer_project() {
         let dir = tempdir().unwrap();
-        let root = dir.path();
+        let root = &dir.path().canonicalize().unwrap();
         let lib = root.join("lib");
         fs::create_dir(&lib).unwrap();
         fs::write(lib.join("data.txt"), "buffer").unwrap();
@@ -468,29 +507,50 @@ mod tests {
             world.file(id("@preview/example:2.0.0")),
             Err(FileError::Package(PackageError::NotFound(_)))
         ));
+        #[cfg(unix)]
+        {
+            let outside = dir.path().join("outside.typ");
+            fs::write(&outside, "private").unwrap();
+            std::os::unix::fs::symlink(outside, package.join("link.typ")).unwrap();
+            let link = RootedPath::new(
+                VirtualRoot::Package("@preview/example:1.0.0".parse().unwrap()),
+                VirtualPath::new("link.typ").unwrap(),
+            )
+            .intern();
+            assert!(matches!(world.file(link), Err(FileError::AccessDenied)));
+        }
     }
 
     #[cfg(unix)]
     #[test]
-    fn symlinks_must_resolve_within_the_root() {
+    fn project_links_follow_targets_but_keep_virtual_import_paths() {
         use std::os::unix::fs::symlink;
         let dir = tempdir().unwrap();
         let root = dir.path().join("project");
         fs::create_dir(&root).unwrap();
-        fs::write(root.join("local.typ"), "local").unwrap();
-        fs::write(dir.path().join("secret.typ"), "secret").unwrap();
-        symlink("local.typ", root.join("alias.typ")).unwrap();
-        symlink("..", root.join("escape")).unwrap();
-        let world = project(&root);
-        assert_eq!(
-            world.source(project_id("alias.typ")).unwrap().text(),
-            "local"
+        let preamble = dir.path().join("shared.typ");
+        fs::write(&preamble, r#"#let value = read("data.txt")"#).unwrap();
+        fs::write(root.join("data.txt"), "local").unwrap();
+        fs::write(dir.path().join("data.txt"), "shared").unwrap();
+        let link = root.join("preamble.typ");
+        symlink(&preamble, &link).unwrap();
+        symlink("..", root.join("lib")).unwrap();
+        let main = Source::new(
+            project_id("main.typ"),
+            r#"
+            #import "preamble.typ" as file
+            #import "lib/shared.typ" as directory
+            #assert(file.value == "local")
+            #assert(directory.value == "shared")
+        "#
+            .into(),
         );
-        let outside = project_id("escape/secret.typ");
-        assert!(matches!(world.file(outside), Err(FileError::AccessDenied)));
-        assert!(matches!(
-            world.source(outside),
-            Err(FileError::AccessDenied)
-        ));
+        let world = Project::new(main, root, HashMap::new(), &ENV);
+        typst::compile::<typst_layout::PagedDocument>(&world)
+            .output
+            .unwrap();
+        let deps = world.dependencies();
+        assert!(deps.contains(&link));
+        assert!(deps.contains(&preamble.canonicalize().unwrap()));
     }
 }

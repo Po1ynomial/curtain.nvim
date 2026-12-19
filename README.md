@@ -26,7 +26,7 @@ require('curtain').setup({
 })
 ```
 
-The default project root uses `vim.fs.root()` with `typst.toml`, then `.git`, then falls back to the entry file's directory. The current buffer is the entry point. Attached buffers, including unsaved imports, take precedence over disk. `Normal` supplies the default foreground unless Typst specifies another fill.
+The default project root uses `vim.fs.root()` with `typst.toml`, then `.git`, then falls back to the entry file's directory. The current buffer is the entry point. Project imports follow file and directory symlinks, including links to a shared preamble outside the root. Relative imports inside a linked file resolve from its location in the project. Attached buffers opened through the link or its target take precedence over disk. `Normal` supplies the default foreground unless Typst specifies another fill.
 
 | Command | Lua | Effect |
 | --- | --- | --- |

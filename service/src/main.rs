@@ -31,8 +31,15 @@ enum Input {
 fn read_requests(tx: &SyncSender<Input>) -> io::Result<()> {
     for line in io::stdin().lock().split(b'\n') {
         let line = line?;
-        let message = match serde_json::from_slice(&line) {
-            Ok(request) => Input::Request(request),
+        let message = match serde_json::from_slice::<Request>(&line) {
+            Ok(mut request) => {
+                // Match a newly opened alias to previous disk reads without
+                // filesystem I/O on the coordinator or on each edit.
+                if let Command::Open { path, resolved, .. } = &mut request.command {
+                    *resolved = path.canonicalize().ok();
+                }
+                Input::Request(request)
+            }
             Err(e) => {
                 let id = serde_json::from_slice::<serde_json::Value>(&line)
                     .ok()

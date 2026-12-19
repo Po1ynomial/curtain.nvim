@@ -125,10 +125,7 @@ impl Entry {
         self.objects(out, id)
     }
 
-    fn overlay_changed(&mut self, path: &Path) -> bool {
-        if !path.starts_with(&self.root) {
-            return false;
-        }
+    fn overlay_changed(&mut self, path: &Path, resolved: Option<&Path>) -> bool {
         // An in-flight compilation may not yet have reached its import.
         if self.state.running {
             return true;
@@ -145,6 +142,7 @@ impl Entry {
                 .extend(snapshot.dependencies());
         }
         self.state.prior_dependencies.contains(path)
+            || resolved.is_some_and(|p| self.state.prior_dependencies.contains(p))
     }
 
     fn deliver(&mut self, out: &mut impl Write, key: Key, outcome: &Outcome) -> io::Result<()> {
@@ -189,9 +187,14 @@ impl Entry {
 }
 
 impl Session {
-    fn overlays_changed(&mut self, out: &mut impl Write, path: &Path) -> io::Result<()> {
+    fn overlays_changed(
+        &mut self,
+        out: &mut impl Write,
+        path: &Path,
+        resolved: Option<&Path>,
+    ) -> io::Result<()> {
         for doc in self.docs.values_mut() {
-            if doc.path != path && doc.overlay_changed(path) {
+            if doc.path != path && doc.overlay_changed(path, resolved) {
                 self.generation += 1;
                 doc.document.invalidate();
                 doc.invalidate(out, None, self.generation)?;
@@ -207,6 +210,7 @@ impl Session {
                 doc,
                 revision,
                 path,
+                resolved,
                 root,
                 text,
                 settings,
@@ -250,7 +254,7 @@ impl Session {
                 };
                 entry.objects(out, Some(id))?;
                 self.docs.insert(doc, entry);
-                self.overlays_changed(out, &path)?;
+                self.overlays_changed(out, &path, resolved.as_deref())?;
             }
             Command::Edit { doc, revision, .. } | Command::Replace { doc, revision, .. } => {
                 let Some(entry) = self.docs.get_mut(&doc) else {
@@ -286,7 +290,7 @@ impl Session {
                 entry.stamp.revision = revision;
                 entry.invalidate(out, Some(id), self.generation)?;
                 let path = entry.path.clone();
-                self.overlays_changed(out, &path)?;
+                self.overlays_changed(out, &path, None)?;
             }
             Command::Demand {
                 doc,
@@ -329,7 +333,7 @@ impl Session {
                     return reject(out, id, "not_open", unknown);
                 };
                 entry.cancel(out)?;
-                self.overlays_changed(out, &entry.path)?;
+                self.overlays_changed(out, &entry.path, None)?;
             }
             Command::Shutdown => self.cancel_all(out)?,
         }
@@ -377,7 +381,8 @@ impl Session {
                 overlays: HashMap::new(),
             };
             for other in self.docs.values() {
-                if other.stamp.doc != stamp.doc && other.path.starts_with(&input.root) {
+                // Only the worker can know which paths are reachable through links.
+                if other.stamp.doc != stamp.doc {
                     input
                         .overlays
                         .insert(other.path.clone(), other.document.source().clone());

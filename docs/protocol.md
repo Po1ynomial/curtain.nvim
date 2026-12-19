@@ -29,7 +29,7 @@ The service emits `{"v":1,"id":null,"event":"ready"}` once it accepts commands. 
 | `close` | `doc` | Cancel pending demand and remove the document and its overlay. |
 | `shutdown` | none | Cancel pending demand, acknowledge, exit. |
 
-`settings` accepts `inputs` (string-to-string dictionary), `offline` (default `false`, disables package downloads but permits installed packages), and `foreground` (three 8-bit RGB channels, default black). The editor supplies the current `Normal` foreground. Reopen to change these settings or the project root. Use a trusted cache and a narrowly scoped project root. Canonical path checks reject disk symlinks resolving outside the root but are not a filesystem sandbox.
+`settings` accepts `inputs` (string-to-string dictionary), `offline` (default `false`, disables package downloads but permits installed packages), and `foreground` (three 8-bit RGB channels, default black). The editor supplies the current `Normal` foreground. Reopen to change these settings or the project root. Use a trusted cache and project. Typst virtual paths stay within the project root, but project files and directories can be symlinks to external targets. Package files remain confined to their package directory. The service tracks the requested path and resolved disk target for invalidation. After retargeting a symlink on disk, send `revalidate`.
 
 `text` is all buffer lines joined with LF, without an extra file-ending separator. `lines` must not contain LF within a line. In `on_lines`, send the callback's `firstline` and `lastline` as `first` and `last`, and read `[firstline,new_lastline)` from the new buffer. A client-managed increasing revision counter suffices. See [the headless test](../tests/service.lua).
 

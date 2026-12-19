@@ -25,6 +25,9 @@ pub enum Command {
         doc: Id,
         revision: u64,
         path: PathBuf,
+        // Local identity hint for existing dependencies, never a wire field.
+        #[serde(skip)]
+        resolved: Option<PathBuf>,
         root: PathBuf,
         text: String,
         #[serde(default)]
