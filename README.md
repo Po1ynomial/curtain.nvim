@@ -1,16 +1,55 @@
 # curtain.nvim
 
-Graphical Typst math for Neovim, under development. **Milestone 1 is the persistent Rust document service.** It can produce transparent equation PNGs for unsaved buffers. It does not yet display them in Neovim. The Lua code in `tests/` is a headless protocol test, not a plugin entry point.
+Curtain renders Typst equations as images inside Neovim. Place the cursor on an equation to reveal its source in the active window. Other splits keep showing the image, with display math sized for each window.
 
-## Build and verify
+![The same Typst buffer in two Kitty splits, with the source of the sum visible only in the left split](docs/split.png)
 
-Use Rust 1.92+ and Neovim 0.13+. The lockfile pins Typst 0.15.1. The Typst CLI is not required. From the repository root:
+## Try it
+
+Use Neovim 0.13+, Rust 1.92+ and a **local Kitty-compatible terminal** with true color, Unicode placeholders and file-backed PNG transfer. The lockfile pins Typst 0.15.1. The Typst CLI is not required. From the repository root:
 
 ```sh
 cargo build --manifest-path service/Cargo.toml --release --locked
-cargo test --manifest-path service/Cargo.toml --release --locked
-nvim --headless --clean -l tests/service.lua
+nvim --clean --cmd 'set rtp^=.' --cmd 'lua require("curtain").setup()' tests/fixtures/math.typ
 ```
+
+For regular use, put this checkout on your runtime path and call `require('curtain').setup()` in your config. Build the service in the checkout first. The client starts it lazily when a Typst buffer attaches. Automatic attachment assumes a compatible terminal; there is no graphics protocol negotiation. Curtain skips buffers with true color disabled, in tmux, or with `SSH_TTY` set.
+
+```lua
+require('curtain').setup({
+  auto_attach = true, -- ordinary buffers with filetype=typst
+  offline = false,    -- set true to prevent package downloads
+  inputs = {},        -- string-valued Typst sys.inputs
+  -- service = '/absolute/path/to/curtain-service',
+  -- size_pt = 11,    -- otherwise derived from terminal cell height
+  -- root = function(buf, path) return '/absolute/project/root' end,
+})
+```
+
+The default project root uses `vim.fs.root()` with `typst.toml`, then `.git`, then falls back to the entry file's directory. The current buffer is the entry point. Attached buffers, including unsaved imports, take precedence over disk. `Normal` supplies the default foreground unless Typst specifies another fill.
+
+| Command | Lua | Effect |
+| --- | --- | --- |
+| `:CurtainEnable` | `require('curtain').enable()` | Attach the current Typst buffer |
+| `:CurtainDisable` | `require('curtain').disable()` | Restore source and window options for this buffer |
+| `:CurtainToggle` | `require('curtain').toggle()` | Switch the current buffer on or off |
+| `:CurtainRerender` | `require('curtain').rerender()` | Recheck dependencies for all attached buffers or retry a failed service |
+
+## Presentation and limits
+
+- Single-line inline math uses one screen row. Standalone display equations are centered and fitted to the window, including multiline equations. For single-line displays with text on one side, the image goes above a suffix or below a prefix. Labels remain text.
+- Multiline inline equations, displays surrounded by text on both sides and multiline displays with mixed boundaries remain source. Folded equations are skipped. An unavailable render never conceals the source.
+- The [Lua session](lua/curtain/session.lua) combines viewport demand across windows. Each [window](lua/curtain/view.lua) uses a scoped extmark namespace with local `conceallevel=2` and `concealcursor=nivc`. The [Kitty backend](lua/curtain/kitty.lua) shares identical image grids and deletes unused ones.
+- This is the Milestone 2 graphical client. Live preview while editing and selection-specific reveal are not implemented yet. Only Typst math is supported.
+
+## Verify
+
+```sh
+cargo test --manifest-path service/Cargo.toml --release --locked
+for test in tests/*.lua; do nvim --headless --clean -l "$test" || exit 1; done
+```
+
+The graphical integration test runs the actual service and checks Neovim windows and extmarks, intercepting terminal writes. Use the fixture above for a real Kitty check: `:vsplit`, `:vertical resize 45`, then `5G` to reveal the sum in only the active window.
 
 To inspect the images from the original in-memory fixture, run `cargo run --manifest-path service/Cargo.toml --release --locked --example render`. See the [native capture experiment](docs/probe.md) for the fixture and its known limits.
 

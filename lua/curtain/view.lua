@@ -1,0 +1,317 @@
+-- A frame is the union of the current tab's windows. Only physical PNG
+-- resources are shared: every window owns a separate set of buffer extmarks.
+local api = vim.api
+local kitty = require('curtain.kitty')
+local layout = require('curtain.layout')
+
+---@class curtain.Position
+---@field row integer
+---@field col integer
+
+---@class curtain.Extent
+---@field start curtain.Position
+---@field end curtain.Position
+
+---@class curtain.Object
+---@field id integer
+---@field extent curtain.Extent
+---@field fragments curtain.Extent[]
+---@field kind 'inline'|'block'
+---@field render_revision integer
+
+---@class curtain.Asset
+---@field path string
+---@field width integer
+---@field height integer
+
+---@class curtain.Placement
+---@field marks integer[]
+---@field graphic integer
+---@field key string
+---@field asset curtain.Asset
+---@field first integer
+---@field last integer
+---@field start_col integer
+---@field end_col integer
+---@field kind curtain.LayoutKind
+---@field width integer
+---@field cols integer
+---@field rows integer
+
+---@class curtain.Window
+---@field win integer
+---@field buf integer
+---@field ns integer
+---@field saved table<string,integer|string>
+---@field placed table<integer,curtain.Placement>
+
+---@class curtain.View
+---@field windows table<integer,curtain.Window>
+---@field graphics curtain.Graphics
+---@field size? integer
+local View = {}
+View.__index = View
+
+local options = { conceallevel = 2, concealcursor = 'nivc' }
+
+---@param size? integer
+---@return curtain.View
+function View.new(size)
+  return setmetatable({ windows = {}, graphics = kitty.new(), size = size }, View)
+end
+
+---@param win integer
+---@param buf integer
+---@return curtain.Window
+function View:acquire(win, buf)
+  local ns = api.nvim_create_namespace('curtain.window.' .. win)
+  api.nvim__ns_set(ns, { wins = { win } })
+  local saved = {}
+  local wo = vim.wo[win][0] -- :setlocal, never change defaults for the next buffer
+  for name, value in pairs(options) do
+    saved[name] = wo[name]
+    -- A split inherits the already managed options of its parent.
+    if saved[name] == value then
+      for _, parent in pairs(self.windows) do
+        if parent.buf == buf then
+          saved[name] = parent.saved[name]
+          break
+        end
+      end
+    else
+      wo[name] = value
+    end
+  end
+  local window = { win = win, buf = buf, ns = ns, saved = saved, placed = {} }
+  self.windows[win] = window
+  return window
+end
+
+---@param win integer
+function View:release(win)
+  local view = self.windows[win]
+  if not view then
+    return
+  end
+  self.windows[win] = nil
+  if api.nvim_buf_is_loaded(view.buf) then
+    api.nvim_buf_clear_namespace(view.buf, view.ns, 0, -1)
+  end
+  if api.nvim_win_is_valid(win) and api.nvim_win_get_buf(win) == view.buf then
+    local wo = vim.wo[win][0]
+    for name, value in pairs(options) do
+      if wo[name] == value then
+        wo[name] = view.saved[name]
+      end
+    end
+  end
+end
+
+function View:reset()
+  for win in pairs(self.windows) do
+    self:release(win)
+  end
+  self.graphics:reset()
+end
+
+local function remove(view, id)
+  for _, mark in ipairs(view.placed[id].marks) do
+    api.nvim_buf_del_extmark(view.buf, view.ns, mark)
+  end
+  view.placed[id] = nil
+end
+
+-- The extmarks outside the splice follow the buffer themselves. Discard any
+-- directly touched layout before redraw, without waiting for the service.
+function View:changed(buf, first, last, new_last)
+  for _, view in pairs(self.windows) do
+    if view.buf == buf then
+      for id, p in pairs(view.placed) do
+        if p.first >= last then
+          p.first, p.last = p.first + new_last - last, p.last + new_last - last
+        elseif p.last >= first then
+          remove(view, id)
+        end
+      end
+    end
+  end
+end
+
+local function contains(extent, row, col)
+  local a, b = extent.start, extent['end']
+  return (row > a.row or row == a.row and col >= a.col) and (row < b.row or row == b.row and col < b.col)
+end
+
+-- Objects are disjoint and ordered by source position.
+local function first_visible(objects, row)
+  local lo, hi = 1, #objects + 1
+  while lo < hi do
+    local mid = math.floor((lo + hi) / 2)
+    if objects[mid].extent['end'].row < row then
+      lo = mid + 1
+    else
+      hi = mid
+    end
+  end
+  return lo
+end
+
+local function source(buf, first, last)
+  local lines = {}
+  for i, line in ipairs(api.nvim_buf_get_lines(buf, first, last + 1, true)) do
+    lines[first + i - 1] = line
+  end
+  return lines
+end
+
+local function folded(first, last)
+  if not vim.wo.foldenable then
+    return false
+  end
+  for row = first, last do
+    if vim.fn.foldclosed(row + 1) >= 0 then
+      return true
+    end
+  end
+  return false
+end
+
+---@param doc curtain.Document
+---@param obj curtain.Object
+---@param width integer
+---@param size integer
+local function want(doc, obj, width, size)
+  -- Inline layout has natural width. Request the same key in every split.
+  local pt = obj.kind == 'inline' and 1 or width
+  local key = obj.id .. ':' .. pt .. ':' .. size
+  doc.wanted[key] = { object = obj.id, width_pt = pt, size_pt = size }
+  return key
+end
+
+---@param v curtain.Window
+---@param obj curtain.Object
+---@param kind curtain.LayoutKind
+---@param lines table<integer,string>
+---@param key string
+---@param asset curtain.Asset
+function View:place(v, obj, kind, lines, key, asset, width, cw, ch)
+  local cols, rows = layout.fit(kind, asset, width, cw, ch, kitty.limit)
+  local graphic = self.graphics:use(asset.path, cols, rows)
+  local a, b = obj.extent.start, obj.extent['end']
+  local current = v.placed[obj.id]
+  -- Extmarks already followed edits on other rows. Don't recreate all the
+  -- neighboring images just because Rust returned a new object index.
+  if
+    current
+    and current.graphic == graphic.id
+    and current.key == key
+    and current.width == width
+    and current.kind == kind
+    and current.first == a.row
+    and current.last == b.row
+    and current.start_col == a.col
+    and current.end_col == b.col
+  then
+    return
+  end
+  if current then
+    remove(v, obj.id)
+  end
+  local marks = {}
+  for _, mark in ipairs(layout.marks(kind, obj, lines, width, graphic, cols)) do
+    marks[#marks + 1] = api.nvim_buf_set_extmark(v.buf, v.ns, mark.row, mark.col, mark.opts)
+  end
+  v.placed[obj.id] = {
+    marks = marks,
+    graphic = graphic.id,
+    key = key,
+    asset = asset,
+    kind = kind,
+    first = a.row,
+    last = b.row,
+    start_col = a.col,
+    end_col = b.col,
+    width = width,
+    cols = cols,
+    rows = rows,
+  }
+end
+
+-- Called in the actual window so foldclosed() observes its local fold state.
+---@param v curtain.Window
+---@param doc curtain.Document
+function View:draw(v, doc, active, cw, ch)
+  if not doc.objects then
+    for _, p in pairs(v.placed) do
+      self.graphics:use(p.asset.path, p.cols, p.rows)
+    end
+    return
+  end
+  local info = vim.fn.getwininfo(v.win)[1]
+  local width = math.max(1, info.width - info.textoff)
+  local pt = math.min(4094, math.max(1, math.floor(width * cw / 2) - 2))
+  local size = self.size or math.max(1, math.min(256, math.floor(ch * 0.55 + 0.5)))
+  local cursor = api.nvim_win_get_cursor(v.win)
+  local keep = {}
+  for i = first_visible(doc.objects, info.topline - 1), #doc.objects do
+    local obj = doc.objects[i]
+    local a, b = obj.extent.start, obj.extent['end']
+    if a.row >= info.botline then
+      break
+    end
+    if not folded(a.row, b.row) then
+      local lines = source(v.buf, a.row, b.row)
+      local kind = layout.classify(obj, lines)
+      if kind then
+        local key = want(doc, obj, pt, size)
+        local current = v.placed[obj.id]
+        local asset = doc.assets[key]
+        -- Until the replacement arrives only keep an already-visible, indirect
+        -- hit. An explicit unavailable result (false) always reveals source.
+        if asset == nil and current and current.key == key then
+          asset = current.asset
+        end
+        if asset and not (active and contains(obj.extent, cursor[1] - 1, cursor[2])) then
+          self:place(v, obj, kind, lines, key, asset, width, cw, ch)
+          keep[obj.id] = true
+        end
+      end
+    end
+  end
+  for id in pairs(v.placed) do
+    if not keep[id] then
+      remove(v, id)
+    end
+  end
+end
+
+---@param docs table<integer,curtain.Document>
+function View:update(docs)
+  for _, doc in pairs(docs) do
+    doc.wanted = {}
+  end
+  local visible = {}
+  for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
+    local buf = api.nvim_win_get_buf(win)
+    if docs[buf] and not api.nvim_win_get_config(win).hide then
+      visible[win] = buf
+    end
+  end
+  for win, v in pairs(self.windows) do
+    if visible[win] ~= v.buf then
+      self:release(win)
+    end
+  end
+  self.graphics:begin()
+  local cw, ch = self.graphics:cell()
+  local active = api.nvim_get_current_win()
+  for win, buf in pairs(visible) do
+    local v = self.windows[win] or self:acquire(win, buf)
+    api.nvim_win_call(win, function()
+      self:draw(v, docs[buf], win == active, cw, ch)
+    end)
+  end
+  self.graphics:finish()
+end
+
+return View

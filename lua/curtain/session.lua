@@ -1,0 +1,354 @@
+-- One editor session owns the service, attached buffers and presentation.
+-- The service sees fresh IDs on reopen. A response for a previous lifetime
+-- must never be applied to another buffer with the same number or revision.
+local api = vim.api
+local Client = require('curtain.client')
+local View = require('curtain.view')
+
+---@class curtain.Document
+---@field id integer
+---@field buf integer
+---@field path string
+---@field root string
+---@field revision integer
+---@field generation? integer
+---@field objects? curtain.Object[]
+---@field assets table<string,curtain.Asset|false>
+---@field renders table<integer,integer> Object ID to render revision
+---@field wanted table<string,table>
+---@field requested? table<string,table>
+---@field demand? integer
+
+---@class curtain.Session
+---@field docs table<integer,curtain.Document>
+---@field by_id table<integer,curtain.Document>
+---@field pending table<integer,curtain.Document>
+---@field config curtain.Config
+---@field client? curtain.Client
+---@field view curtain.View
+---@field serial integer
+---@field scheduled? boolean
+---@field stopped? boolean
+---@field retried? boolean
+---@field failed? boolean
+local Session = {}
+Session.__index = Session
+
+local function warn(message)
+  vim.notify('curtain: ' .. message, vim.log.levels.WARN)
+end
+
+---@param config curtain.Config
+function Session.new(config)
+  return setmetatable(
+    { docs = {}, by_id = {}, pending = {}, serial = 0, config = config, view = View.new(config.size_pt) },
+    Session
+  )
+end
+
+local function foreground()
+  local color = api.nvim_get_hl(0, { name = 'Normal', link = false }).fg
+    or (vim.o.background == 'light' and 0x202020 or 0xe0e0e0)
+  return { math.floor(color / 65536), math.floor(color / 256) % 256, color % 256 }
+end
+
+local function text(buf)
+  return table.concat(api.nvim_buf_get_lines(buf, 0, -1, false), '\n')
+end
+
+---@param doc curtain.Document
+local function invalidate(doc)
+  doc.objects, doc.generation, doc.requested, doc.demand = nil, nil, nil, nil
+  doc.assets, doc.renders = {}, {}
+end
+
+---@param doc curtain.Document
+---@param command table
+---@return integer?
+function Session:send(doc, command)
+  if not self.client then
+    return
+  end
+  command.doc = doc.id
+  local id = self.client:send(command)
+  if id then
+    self.pending[id] = doc
+  end
+  return id
+end
+
+---@param doc curtain.Document
+function Session:open(doc)
+  invalidate(doc)
+  self:send(doc, {
+    op = 'open',
+    path = doc.path,
+    root = doc.root,
+    text = text(doc.buf),
+    revision = doc.revision,
+    settings = { offline = self.config.offline, foreground = foreground(), inputs = self.config.inputs },
+  })
+end
+
+---@param doc curtain.Document
+function Session:replace(doc)
+  if self.docs[doc.buf] ~= doc then
+    return
+  end
+  self.view:changed(doc.buf, 0, math.huge, 0)
+  doc.revision = doc.revision + 1
+  invalidate(doc)
+  self:send(doc, { op = 'replace', revision = doc.revision, text = text(doc.buf) })
+end
+
+---@param event table
+function Session:receive(event)
+  if event.event == 'done' or event.event == 'error' then
+    local doc = self.pending[event.id]
+    self.pending[event.id] = nil
+    if event.event == 'error' then
+      if doc and self.docs[doc.buf] ~= doc then
+        return
+      end
+      if doc and event.code == 'resync' and api.nvim_buf_is_loaded(doc.buf) then
+        self:replace(doc)
+      elseif event.code ~= 'stale_demand' and event.code ~= 'stale_revision' then
+        if doc and doc.demand == event.id then
+          for key in pairs(doc.wanted) do
+            doc.assets[key] = doc.assets[key] or false
+          end
+          self:schedule()
+        end
+        warn(event.code .. ': ' .. event.message)
+      end
+    end
+    return
+  end
+  local doc = self.by_id[event.doc]
+  if not doc or doc.revision ~= event.revision then
+    return
+  end
+  if event.event == 'objects' then
+    invalidate(doc)
+    doc.objects, doc.generation = event.objects, event.generation
+    for _, object in ipairs(event.objects) do
+      doc.renders[object.id] = object.render_revision
+    end
+  elseif event.event == 'rendered' then
+    if
+      event.id ~= doc.demand
+      or event.generation ~= doc.generation
+      or doc.renders[event.object] ~= event.render_revision
+    then
+      return
+    end
+    local key = event.object .. ':' .. event.width_pt .. ':' .. event.size_pt
+    if not doc.wanted[key] then
+      return
+    end
+    doc.assets[key] = event.asset or false
+  else
+    return
+  end
+  self:schedule()
+end
+
+-- Reopen the complete overlay set before any new demand. One automatic retry
+-- per failure episode; a persistently broken executable must not spin.
+function Session:start()
+  self.failed = false
+  local argv = { self.config.service, '--cache-dir', vim.fs.joinpath(vim.fn.stdpath('cache'), 'curtain') }
+  self.client = Client.start(argv, function(event)
+    self:receive(event)
+  end, function(message)
+    self:disconnect()
+    if self.retried then
+      self.failed = true
+      warn(message .. ' (use :CurtainRerender to retry)')
+    elseif next(self.docs) then
+      self.retried = true
+      self:start()
+    end
+  end)
+  for _, doc in pairs(self.docs) do
+    self:open(doc)
+  end
+end
+
+function Session:disconnect()
+  if self.client then
+    self.client:stop()
+  end
+  self.client, self.pending = nil, {}
+  self.view:reset()
+end
+
+function Session:stop()
+  self.stopped = true
+  self:disconnect()
+  self.docs, self.by_id = {}, {}
+end
+
+---@param reopen boolean
+function Session:refresh(reopen)
+  if not next(self.docs) then
+    return
+  end
+  if reopen then
+    self:disconnect()
+  end
+  self.retried = false
+  if not self.client then
+    self:start()
+  else
+    self.client:send({ op = 'revalidate' })
+  end
+end
+
+---@param buf integer
+function Session:detach(buf)
+  local doc = self.docs[buf]
+  if not doc then
+    return
+  end
+  self.docs[buf], self.by_id[doc.id] = nil, nil
+  self:send(doc, { op = 'close' })
+  for win, view in pairs(self.view.windows) do
+    if view.buf == buf then
+      self.view:release(win)
+    end
+  end
+  if next(self.docs) then
+    self:schedule()
+  else
+    self.view.graphics:reset()
+  end
+end
+
+---@param buf integer
+function Session:attach(buf)
+  if self.docs[buf] or self.stopped then
+    return
+  end
+  local path = api.nvim_buf_get_name(buf)
+  if path == '' then
+    path = vim.fs.joinpath(vim.fn.getcwd(), '.curtain-' .. buf .. '.typ')
+  end
+  path = vim.fs.normalize(path, { expand_env = false })
+  local root = self.config.root and self.config.root(buf, path)
+    or vim.fs.root(path, { 'typst.toml', '.git' })
+    or vim.fs.dirname(path)
+  self.serial = self.serial + 1
+  local doc = {
+    buf = buf,
+    id = self.serial,
+    revision = 1,
+    path = path,
+    root = vim.fs.normalize(root, { expand_env = false }),
+    assets = {},
+    renders = {},
+    wanted = {},
+  }
+  if
+    not api.nvim_buf_attach(buf, false, {
+      on_lines = function(_, _, _, first, last, new_last)
+        if self.docs[buf] ~= doc then
+          return true
+        end
+        self.view:changed(buf, first, last, new_last)
+        local base = doc.revision
+        doc.revision = base + 1
+        invalidate(doc)
+        self:send(doc, {
+          op = 'edit',
+          base = base,
+          revision = doc.revision,
+          first = first,
+          last = last,
+          lines = api.nvim_buf_get_lines(buf, first, new_last, false),
+        })
+      end,
+      on_reload = function()
+        vim.schedule(function()
+          self:replace(doc)
+        end)
+      end,
+      on_detach = function()
+        vim.schedule(function()
+          if self.docs[buf] == doc then
+            self:detach(buf)
+          end
+        end)
+      end,
+    })
+  then
+    return
+  end
+  self.docs[buf], self.by_id[doc.id] = doc, doc
+  if self.client then
+    self:open(doc)
+  elseif not self.failed then
+    self:start()
+  end
+  self:schedule()
+end
+
+local function same_keys(left, right)
+  if not left then
+    return not next(right)
+  end
+  for key in pairs(left) do
+    if not right[key] then
+      return false
+    end
+  end
+  for key in pairs(right) do
+    if not left[key] then
+      return false
+    end
+  end
+  return true
+end
+
+function Session:frame()
+  self.view:update(self.docs)
+  for _, doc in pairs(self.docs) do
+    if doc.objects and not same_keys(doc.requested, doc.wanted) then
+      -- Rust owns the result cache. Don't accumulate metadata for every
+      -- window width the user visited during a long editing session.
+      for key in pairs(doc.assets) do
+        if not doc.wanted[key] then
+          doc.assets[key] = nil
+        end
+      end
+      doc.requested = doc.wanted
+      doc.demand = self:send(
+        doc,
+        { op = 'demand', revision = doc.revision, generation = doc.generation, items = vim.tbl_values(doc.wanted) }
+      )
+    end
+  end
+end
+
+-- Coalesce one turn of redraw callbacks and streaming service events, without
+-- a timer. Never mutate highlights, options or persistent marks during redraw.
+function Session:schedule()
+  if self.scheduled or self.stopped or not self.client or not next(self.docs) then
+    return
+  end
+  self.scheduled = true
+  vim.schedule(function()
+    self.scheduled = false
+    if self.stopped or not self.client then
+      return
+    end
+    local ok, err = xpcall(self.frame, debug.traceback, self)
+    if not ok then
+      self.failed = true
+      self:disconnect()
+      warn(err)
+    end
+  end)
+end
+
+return Session
