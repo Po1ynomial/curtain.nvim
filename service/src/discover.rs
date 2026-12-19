@@ -11,20 +11,29 @@ pub struct Candidate {
 
 /// Find outer equations in document markup, in source order.
 pub fn discover(source: &Source) -> Vec<Candidate> {
-    let mut candidates = Vec::new();
-    visit(LinkedNode::new(source.root()), &mut candidates);
-    candidates
+    discover_with_broken(source).0
 }
 
-fn visit(node: LinkedNode<'_>, candidates: &mut Vec<Candidate>) {
+/// Apply the same markup and nesting rules to both kinds of equation. Only
+/// well-formed equations can become render candidates.
+pub(crate) fn discover_with_broken(source: &Source) -> (Vec<Candidate>, Vec<Range<usize>>) {
+    let mut candidates = Vec::new();
+    let mut broken = Vec::new();
+    visit(LinkedNode::new(source.root()), &mut candidates, &mut broken);
+    (candidates, broken)
+}
+
+fn visit(node: LinkedNode<'_>, candidates: &mut Vec<Candidate>, broken: &mut Vec<Range<usize>>) {
     match node.kind() {
         K::Equation => {
             // Typst marks missing delimiters as errors. Check only this equation,
             // not the whole document. A hash-prefixed equation is in code mode.
-            if !node.diagnosis().errors
-                && node.mode_after() == Some(SyntaxMode::Markup)
-                && let Some(eq) = node.cast::<ast::Equation>()
-            {
+            if node.mode_after() != Some(SyntaxMode::Markup) {
+                return;
+            }
+            if node.diagnosis().errors {
+                broken.push(node.range());
+            } else if let Some(eq) = node.cast::<ast::Equation>() {
                 candidates.push(Candidate {
                     span: node.span(),
                     range: node.range(),
@@ -61,7 +70,7 @@ fn visit(node: LinkedNode<'_>, candidates: &mut Vec<Candidate>) {
     }
 
     for child in node.children() {
-        visit(child, candidates);
+        visit(child, candidates, broken);
     }
 }
 

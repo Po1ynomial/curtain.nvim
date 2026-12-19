@@ -13,9 +13,12 @@ local View = require('curtain.view')
 ---@field revision integer
 ---@field generation? integer
 ---@field objects? curtain.Object[]
+---@field incomplete? curtain.Extent Retained syntax range for the last preview only
+---@field last? {id:integer, asset:curtain.Asset} Last successful full image
 ---@field assets table<string,curtain.Asset|false>
 ---@field renders table<integer,integer> Object ID to render revision
 ---@field wanted table<string,table>
+---@field showing table<string,string|false> Common visible PNG path, if any
 ---@field requested? table<string,table>
 ---@field demand? integer
 
@@ -59,7 +62,7 @@ end
 ---@param doc curtain.Document
 local function invalidate(doc)
   doc.objects, doc.generation, doc.requested, doc.demand = nil, nil, nil, nil
-  doc.assets, doc.renders = {}, {}
+  doc.assets, doc.renders, doc.incomplete = {}, {}, nil
 end
 
 ---@param doc curtain.Document
@@ -79,6 +82,8 @@ end
 
 ---@param doc curtain.Document
 function Session:open(doc)
+  -- A new service assigns new object IDs, even for the same buffer text.
+  doc.last = nil
   invalidate(doc)
   self:send(doc, {
     op = 'open',
@@ -134,6 +139,19 @@ function Session:receive(event)
     for _, object in ipairs(event.objects) do
       doc.renders[object.id] = object.render_revision
     end
+    -- Rust can still recognize a broken expression by its opening delimiter.
+    -- Never let its old image transfer to a new object at the same position.
+    if doc.last and not doc.renders[doc.last.id] then
+      for _, anchor in ipairs(event.incomplete or {}) do
+        if anchor.id == doc.last.id then
+          doc.incomplete = anchor.extent
+          break
+        end
+      end
+      if not doc.incomplete then
+        doc.last = nil
+      end
+    end
   elseif event.event == 'rendered' then
     if
       event.id ~= doc.demand
@@ -147,6 +165,12 @@ function Session:receive(event)
       return
     end
     doc.assets[key] = event.asset or false
+    if event.asset and doc.showing[key] == event.asset.path then
+      return
+    end
+    if not event.cell and event.asset then
+      doc.last = { id = event.object, asset = event.asset }
+    end
   else
     return
   end
@@ -248,6 +272,7 @@ function Session:attach(buf)
     assets = {},
     renders = {},
     wanted = {},
+    showing = {},
   }
   if
     not api.nvim_buf_attach(buf, false, {
@@ -321,12 +346,33 @@ function Session:frame()
           doc.assets[key] = nil
         end
       end
+      -- Switching the preview shouldn't replay every visible result over
+      -- IPC. Resubmit pending items only; the new demand supersedes the old.
+      local items = {}
+      for key, item in pairs(doc.wanted) do
+        if doc.assets[key] == nil then
+          items[#items + 1] = item
+        end
+      end
       doc.requested = doc.wanted
-      doc.demand = self:send(
-        doc,
-        { op = 'demand', revision = doc.revision, generation = doc.generation, items = vim.tbl_values(doc.wanted) }
-      )
+      doc.demand =
+        self:send(doc, { op = 'demand', revision = doc.revision, generation = doc.generation, items = items })
     end
+  end
+end
+
+-- Cursor moves must reveal source before the next redraw. Consume any
+-- already-scheduled frame here too, rather than reconciling it twice.
+function Session:present()
+  self.scheduled = false
+  if self.stopped or not self.client or not next(self.docs) then
+    return
+  end
+  local ok, err = xpcall(self.frame, debug.traceback, self)
+  if not ok then
+    self.failed = true
+    self:disconnect()
+    warn(err)
   end
 end
 
@@ -338,15 +384,8 @@ function Session:schedule()
   end
   self.scheduled = true
   vim.schedule(function()
-    self.scheduled = false
-    if self.stopped or not self.client then
-      return
-    end
-    local ok, err = xpcall(self.frame, debug.traceback, self)
-    if not ok then
-      self.failed = true
-      self:disconnect()
-      warn(err)
+    if self.scheduled then
+      self:present()
     end
   end)
 end

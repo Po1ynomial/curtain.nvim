@@ -2,9 +2,9 @@ use std::collections::BTreeMap;
 use std::ops::Range;
 
 use serde::Serialize;
-use typst::syntax::{LinkedNode, Source, SyntaxKind, SyntaxMode};
+use typst::syntax::Source;
 
-use crate::discover::{Candidate, discover};
+use crate::discover::{Candidate, discover_with_broken};
 
 /// Zero-based Neovim row and UTF-8 byte column.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -35,10 +35,18 @@ pub struct Object {
     pub kind: Kind,
 }
 
+/// A previously valid equation whose opening delimiter survived a syntax error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct Incomplete {
+    pub id: u64,
+    pub extent: Extent,
+}
+
 pub struct Document {
     source: Source,
     candidates: Vec<Candidate>,
     objects: Vec<Object>,
+    incomplete: Vec<Incomplete>,
     starts: Vec<usize>,
     // Keyed by opening delimiter byte, including temporarily broken equations.
     anchors: BTreeMap<usize, Anchor>,
@@ -67,12 +75,13 @@ impl Document {
             source,
             candidates: vec![],
             objects: vec![],
+            incomplete: vec![],
             starts: vec![],
             anchors: BTreeMap::new(),
             next_id: 1,
             revision: 0,
         };
-        doc.refresh(0..0, 0);
+        doc.refresh(0..0, 0, &[]);
         doc
     }
 
@@ -86,6 +95,11 @@ impl Document {
 
     pub fn objects(&self) -> &[Object] {
         &self.objects
+    }
+
+    /// Preview identity only. These IDs cannot be demanded or concealed.
+    pub fn incomplete(&self) -> &[Incomplete] {
+        &self.incomplete
     }
 
     /// Apply a Neovim on_lines event. Separators belong between lines only.
@@ -158,25 +172,31 @@ impl Document {
         let suffix = suffix.min(shared - prefix);
         let changed = range.start + prefix..range.end - suffix;
         let replacement = &text[prefix..text.len() - suffix];
+        let openers = dollar_roles(&self.source, changed.clone(), &self.anchors);
         self.source.edit(changed.clone(), replacement);
-        self.refresh(changed, range.start + prefix + replacement.len());
+        self.refresh(changed, range.start + prefix + replacement.len(), &openers);
     }
 
-    fn refresh(&mut self, old: Range<usize>, new_end: usize) {
+    fn refresh(&mut self, old: Range<usize>, new_end: usize, openers: &[bool]) {
         self.revision += 1;
         // Typst also recognizes lone CR and Unicode separators; Neovim doesn't.
         self.starts.clear();
         self.starts.push(0);
         self.starts
             .extend(self.source.text().match_indices('\n').map(|(i, _)| i + 1));
-        self.candidates = discover(&self.source);
-        let mut anchors = self.candidates.iter().map(|c| anchor(&c.range)).collect();
-        broken_equations(LinkedNode::new(self.source.root()), &mut anchors);
+        let (candidates, broken) = discover_with_broken(&self.source);
+        self.candidates = candidates;
+        let mut anchors: BTreeMap<_, _> =
+            self.candidates.iter().map(|c| anchor(&c.range)).collect();
+        anchors.extend(broken.iter().map(anchor));
 
         // Spans can be renumbered on reparse. Match untouched opening dollars
-        // by position; inside a bulk rewrite pair equal-sized groups in order.
+        // by position. In a bulk rewrite, pair by order only if the same
+        // dollars are openers. Otherwise a deleted or escaped opener could
+        // transfer its preview to the former closing dollar (e.g. `$x$` → `x$ tail`).
         let mut inside = self.anchors.range(old.clone());
-        let paired = inside.clone().count() == anchors.range(old.start..new_end).count();
+        let paired = !openers.is_empty()
+            && openers == dollar_roles(&self.source, old.start..new_end, &anchors);
         for (&pos, anchor) in &mut anchors {
             let previous = if pos < old.start {
                 self.anchors.get(&pos)
@@ -203,8 +223,28 @@ impl Document {
                 .push(Object::new(candidate, *id, self.revision, &self.starts));
         }
         anchors.retain(|_, anchor| anchor.id != 0);
+        self.incomplete.clear();
+        for range in broken {
+            if let Some(anchor) = anchors.get(&range.start) {
+                self.incomplete.push(Incomplete {
+                    id: anchor.id,
+                    extent: Extent::new(&range, &self.starts),
+                });
+            }
+        }
         self.anchors = anchors;
     }
+}
+
+fn dollar_roles(
+    source: &Source,
+    range: Range<usize>,
+    anchors: &BTreeMap<usize, Anchor>,
+) -> Vec<bool> {
+    source.text()[range.clone()]
+        .match_indices('$')
+        .map(|(offset, _)| anchors.contains_key(&(range.start + offset)))
+        .collect()
 }
 
 fn common_bytes(a: impl Iterator<Item = char>, b: impl Iterator<Item = char>) -> usize {
@@ -214,26 +254,8 @@ fn common_bytes(a: impl Iterator<Item = char>, b: impl Iterator<Item = char>) ->
         .sum()
 }
 
-// Discovery deliberately omits erroneous nodes. Keep their anchors, but never
-// expose them as candidates or conceal their source while they're incomplete.
-fn broken_equations(node: LinkedNode<'_>, anchors: &mut BTreeMap<usize, Anchor>) {
-    if !node.diagnosis().errors {
-        return;
-    }
-    if node.kind() == SyntaxKind::Equation {
-        if node.mode_after() == Some(SyntaxMode::Markup) {
-            let (start, slot) = anchor(&node.range());
-            anchors.insert(start, slot);
-        }
-        return;
-    }
-    for child in node.children() {
-        broken_equations(child, anchors);
-    }
-}
-
-impl Object {
-    fn new(candidate: &Candidate, id: u64, render_revision: u64, starts: &[usize]) -> Self {
+impl Extent {
+    fn new(range: &Range<usize>, starts: &[usize]) -> Self {
         let position = |byte| {
             let row = starts.partition_point(|&start| start <= byte) - 1;
             Position {
@@ -241,8 +263,17 @@ impl Object {
                 col: byte - starts[row],
             }
         };
-        let start = position(candidate.range.start);
-        let end = position(candidate.range.end);
+        Self {
+            start: position(range.start),
+            end: position(range.end),
+        }
+    }
+}
+
+impl Object {
+    fn new(candidate: &Candidate, id: u64, render_revision: u64, starts: &[usize]) -> Self {
+        let extent = Extent::new(&candidate.range, starts);
+        let Extent { start, end } = extent;
         let mut fragments = vec![];
         for row in start.row..=end.row {
             let left = if row == start.row { start.col } else { 0 };
@@ -261,7 +292,7 @@ impl Object {
         Self {
             id,
             render_revision,
-            extent: Extent { start, end },
+            extent,
             fragments,
             kind: if candidate.block {
                 Kind::Block
@@ -288,15 +319,18 @@ mod tests {
         doc.objects().iter().map(|o| o.id).collect()
     }
 
+    fn extent(r: usize, a: usize, s: usize, b: usize) -> Extent {
+        Extent {
+            start: Position { row: r, col: a },
+            end: Position { row: s, col: b },
+        }
+    }
+
     #[test]
     fn byte_extents_and_nonempty_fragments() {
         let d = doc("🦀 $α$ and $ \nβ\n\n  $ <label>\n$x$");
         let [inline, block, alone] = d.objects() else {
             panic!("{:?}", d.objects())
-        };
-        let extent = |r, a, s, b| Extent {
-            start: Position { row: r, col: a },
-            end: Position { row: s, col: b },
         };
         assert_eq!(inline.extent, extent(0, 5, 0, 9));
         assert_eq!(inline.fragments, [inline.extent]);
@@ -375,17 +409,78 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_extents_track_the_current_markup_in_source_order() {
+        let mut d = doc("🦀 $α$ and $b$\n#align(center)[$c$]");
+        let original = ids(&d);
+        d.replace("🦀 $α^$ and $b$\n#align(center)[$c^$]");
+        assert_eq!(ids(&d), [original[1]]);
+        let expected = |row| {
+            [
+                Incomplete {
+                    id: original[0],
+                    extent: extent(row, 5, row, 10),
+                },
+                Incomplete {
+                    id: original[2],
+                    extent: extent(row + 1, 15, row + 1, 19),
+                },
+            ]
+        };
+        assert_eq!(d.incomplete(), expected(0));
+        d.edit(0, 0, vec!["$new^$".into()]).unwrap();
+        assert_eq!(d.incomplete(), expected(1));
+        d.replace("$new^$\n🦀 $α$ and $b$\n#align(center)[$c$]");
+        assert!(d.incomplete().is_empty());
+        assert_eq!(ids(&d), original);
+    }
+
+    #[test]
+    fn incomplete_requires_a_surviving_markup_opener() {
+        for text in [
+            "",
+            "x$",
+            "x$ tail",
+            r"\$x$",
+            r"\$x$ tail",
+            r"\$x\$",
+            "`$x^$`",
+            "// $x^$",
+            "#$x^$",
+            "#let f = [$x^$]",
+            "#repeat[$x^$]",
+            "#{ [$x^$] }",
+        ] {
+            let mut d = doc("$x$");
+            let original = ids(&d);
+            d.replace(text);
+            assert!(ids(&d).is_empty(), "{text}");
+            assert!(d.incomplete().is_empty(), "{text}");
+            d.replace("$x$");
+            assert_ne!(ids(&d), original, "{text}");
+        }
+    }
+
+    #[test]
     fn unclosed_equation_is_not_a_deleted_equation() {
         let mut d = doc("$x$");
         let original = ids(&d);
-        d.replace("$");
-        assert!(ids(&d).is_empty());
-        d.replace("$x");
-        assert!(ids(&d).is_empty());
+        for text in ["$", "$x", r"$x\$"] {
+            d.replace(text);
+            assert!(ids(&d).is_empty());
+            assert_eq!(
+                d.incomplete(),
+                [Incomplete {
+                    id: original[0],
+                    extent: extent(0, 0, 0, text.len())
+                }]
+            );
+        }
         d.replace("$x+1$");
         assert_eq!(ids(&d), original);
+        assert!(d.incomplete().is_empty());
         d.replace("$x^");
         d.replace("");
+        assert!(d.incomplete().is_empty());
         d.replace("$x$");
         assert_ne!(ids(&d), original);
     }

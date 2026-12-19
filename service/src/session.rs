@@ -109,6 +109,7 @@ impl Entry {
             Event::Objects {
                 stamp: self.stamp,
                 objects: self.document.objects(),
+                incomplete: self.document.incomplete(),
             },
         )
     }

@@ -142,12 +142,14 @@ function M.setup(opts)
     end
     s:schedule()
   end)
-  on(
-    { 'WinEnter', 'WinClosed', 'WinScrolled', 'WinResized', 'TabEnter', 'CursorMoved', 'CursorMovedI', 'ModeChanged' },
-    function()
-      s:schedule()
+  on({ 'WinEnter', 'WinClosed', 'WinScrolled', 'WinResized', 'TabEnter' }, function()
+    s:schedule()
+  end)
+  on({ 'CursorMoved', 'CursorMovedI', 'ModeChanged' }, function(ev)
+    if s.docs[ev.buf] then
+      s:present()
     end
-  )
+  end)
   on({ 'FocusGained', 'BufWritePost' }, function()
     s:refresh(false)
   end)

@@ -4,7 +4,11 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::PathBuf;
 
-use curtain_service::{Origin, asset::Asset, document::Object};
+use curtain_service::{
+    Origin,
+    asset::Asset,
+    document::{Incomplete, Object},
+};
 use serde::{Deserialize, Serialize};
 
 pub const VERSION: u32 = 1;
@@ -124,6 +128,7 @@ pub enum Event<'a> {
         #[serde(flatten)]
         stamp: Stamp,
         objects: &'a [Object],
+        incomplete: &'a [Incomplete],
     },
     Rendered {
         #[serde(flatten)]

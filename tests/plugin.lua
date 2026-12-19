@@ -59,6 +59,14 @@ local function image(win, row)
   end
 end
 
+local function preview(win, row)
+  for _, mark in ipairs(marks(win, row)) do
+    if mark[4].virt_lines and not mark[4].right_gravity then
+      return mark[4]
+    end
+  end
+end
+
 local function run()
   local config = { offline = true, service = vim.env.CURTAIN_SERVICE }
   curtain.setup(config)
@@ -89,7 +97,7 @@ local function run()
   api.nvim_win_set_width(right, 26)
   move(right, 2, 7) -- opening delimiter
   wait(function()
-    return #marks(right, 2) == 2 and image(right, 17) and image(left, 17)
+    return #marks(right, 2) == 3 and preview(right, 2) and image(right, 17) and image(left, 17)
   end, 'split')
   assert(#marks(left, 2) == 4)
   for _, win in ipairs({ left, right }) do
@@ -99,19 +107,17 @@ local function run()
     return image(left, 17) ~= image(right, 17)
   end, 'numbered layout per window')
   move(right, 2, 17) -- closing delimiter
-  vim.wait(15)
-  assert(#marks(right, 2) == 2)
+  assert(#marks(right, 2) == 3 and preview(right, 2) and not preview(left, 2))
   move(right, 2, 18)
-  wait(function()
-    return #marks(right, 2) == 4
-  end, 'after delimiter')
+  assert(#marks(right, 2) == 4 and not preview(right, 2), 'cached concealment must return before redraw')
   move(right, 4, 2)
+  assert(not image(right, 4), 'reveal must not wait for the preview')
   wait(function()
-    return #marks(right, 4) == 0 and image(left, 4)
+    return #marks(right, 4) == 1 and preview(right, 4) and image(left, 4)
   end, 'active only')
   api.nvim_set_current_win(left)
   wait(function()
-    return image(right, 4)
+    return image(right, 4) and not preview(right, 4)
   end, 'inactive window')
 
   vim.cmd('7,9fold')

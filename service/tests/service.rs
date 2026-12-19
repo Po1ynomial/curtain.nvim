@@ -172,6 +172,33 @@ fn discovery_is_lazy_and_demand_is_prioritized_deduplicated_and_width_specific()
 }
 
 #[test]
+fn incomplete_ids_are_for_retained_previews_not_demand() {
+    let mut c = Client::start();
+    let initial = &c.open(1, "main.typ", "$new^$\n🦀 $x$")[0];
+    assert_eq!(initial["incomplete"], json!([]));
+    let id = &initial["objects"][0]["id"];
+    let broken = &c.request(json!({"op":"edit","doc":1,"base":10,"revision":11,
+        "first":1,"last":2,"lines":["🦀 $", "α"]}))[0];
+    assert_eq!(broken["objects"], json!([]));
+    assert_eq!(
+        broken["incomplete"],
+        json!([{"id":id,"extent":{
+            "start":{"row":1,"col":5},"end":{"row":2,"col":2}
+        }}])
+    );
+    c.error(
+        demand(broken, json!([item(initial, 0, 200)])),
+        "invalid_demand",
+    );
+    let refreshed = &c.request(json!({"op":"revalidate","doc":1}))[0];
+    assert_eq!(refreshed["incomplete"], broken["incomplete"]);
+    let repaired = &c.request(json!({"op":"replace","doc":1,"revision":12,
+        "text":"$new^$\n🦀 $x^2$"}))[0];
+    assert_eq!(repaired["incomplete"], json!([]));
+    assert_eq!(&repaired["objects"][0]["id"], id);
+}
+
+#[test]
 fn overlays_and_disk_revalidation_change_assets_but_not_editor_identity() {
     let mut c = Client::start();
     let import = c.dir.path().join("notation.typ");

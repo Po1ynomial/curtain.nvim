@@ -60,6 +60,30 @@ function M.fit(kind, asset, width, cell_w, cell_h, limit)
   return cells(cols * scale), cells(rows * scale)
 end
 
+---Virtual image rows shared by boundary blocks, display overflow and previews.
+---@param graphic curtain.Grid
+---@param padding integer
+---@param above boolean
+---@param skip? integer
+---@return vim.api.keyset.set_extmark
+function M.virtual(graphic, padding, above, skip)
+  local virtual = {}
+  local indent = string.rep(' ', padding)
+  for i = (skip or 0) + 1, #graphic.lines do
+    local chunks = { { graphic.lines[i], graphic.hl } }
+    if padding > 0 then
+      table.insert(chunks, 1, { indent, '' })
+    end
+    virtual[#virtual + 1] = chunks
+  end
+  return {
+    priority = IMAGE_PRIORITY,
+    virt_lines = virtual,
+    virt_lines_above = above,
+    virt_lines_overflow = 'trunc',
+  }
+end
+
 ---@param kind curtain.LayoutKind?
 ---@param object curtain.Object
 ---@param lines table<integer, string> Full lines by zero-based buffer row
@@ -122,20 +146,7 @@ function M.marks(kind, object, lines, width, graphic, cols)
   -- Boundary images have no carriers: put the entire image before a
   -- suffix or after a prefix. Isolated images need only the overflow.
   if carriers < #graphic.lines then
-    local virtual = {}
-    local indent = string.rep(' ', padding)
-    for i = carriers + 1, #graphic.lines do
-      local chunks = { { graphic.lines[i], graphic.hl } }
-      if padding > 0 then
-        table.insert(chunks, 1, { indent, '' })
-      end
-      virtual[#virtual + 1] = chunks
-    end
-    add(last.row, 0, IMAGE_PRIORITY, {
-      virt_lines = virtual,
-      virt_lines_above = kind == 'suffix',
-      virt_lines_overflow = 'trunc',
-    })
+    add(last.row, 0, IMAGE_PRIORITY, M.virtual(graphic, padding, kind == 'suffix', carriers))
   end
   return marks
 end

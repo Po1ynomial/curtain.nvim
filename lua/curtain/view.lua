@@ -3,6 +3,8 @@
 local api = vim.api
 local kitty = require('curtain.kitty')
 local layout = require('curtain.layout')
+local preview = require('curtain.preview')
+local selection = require('curtain.selection')
 
 ---@class curtain.Position
 ---@field row integer
@@ -44,6 +46,7 @@ local layout = require('curtain.layout')
 ---@field ns integer
 ---@field saved table<string,integer|string>
 ---@field placed table<integer,curtain.Placement>
+---@field preview? curtain.Preview
 
 ---@class curtain.View
 ---@field windows table<integer,curtain.Window>
@@ -126,6 +129,11 @@ end
 function View:changed(buf, first, last, new_last)
   for _, view in pairs(self.windows) do
     if view.buf == buf then
+      -- The preview follows the splice. Recheck its anchor after the new
+      -- index arrives, without blanking the last good image in between.
+      if view.preview and first <= view.preview.row and (last ~= new_last or first < view.preview.row) then
+        view.preview.row = -1
+      end
       for id, p in pairs(view.placed) do
         if p.first >= last then
           p.first, p.last = p.first + new_last - last, p.last + new_last - last
@@ -191,10 +199,13 @@ end
 ---@param obj curtain.Object
 ---@param width integer
 ---@param size integer
----@param cell {width:integer,height:integer}
+---@param cell? {width:integer,height:integer} Omit for full preview
 local function want(doc, obj, width, size, cell)
   -- Inline layout has natural width. Request the same key in every split.
   local item = { object = obj.id, width_pt = obj.kind == 'inline' and 1 or width, size_pt = size, cell = cell }
+  if not cell then
+    item.priority = 'preview'
+  end
   local key = View.key(item)
   doc.wanted[key] = item
   return key
@@ -253,9 +264,27 @@ end
 ---@param v curtain.Window
 ---@param doc curtain.Document
 function View:draw(v, doc, active, cw, ch)
+  local selected = active and selection.current()
+  local cursor = api.nvim_win_get_cursor(v.win)
   if not doc.objects then
-    for _, p in pairs(v.placed) do
+    if v.preview and active and not selected then
+      local p = v.preview
       self.graphics:use(p.asset.path, p.cols, p.rows)
+    else
+      preview.clear(v)
+    end
+    for id, p in pairs(v.placed) do
+      -- Untouched placements track line shifts even while the replacement
+      -- index is in flight. Moving onto one must still reveal it immediately.
+      local extent = {
+        start = { row = p.first, col = p.start_col },
+        ['end'] = { row = p.last, col = p.end_col },
+      }
+      if active and (selected and selected(extent) or not selected and contains(extent, cursor[1] - 1, cursor[2])) then
+        remove(v, id)
+      else
+        self.graphics:use(p.asset.path, p.cols, p.rows)
+      end
     end
     return
   end
@@ -263,8 +292,13 @@ function View:draw(v, doc, active, cw, ch)
   local width = math.max(1, info.width - info.textoff)
   local cell = { width = cw, height = ch }
   local pt = math.min(4094, math.max(1, math.floor(width * self.size * cw / ch + 0.5)))
-  local cursor = api.nvim_win_get_cursor(v.win)
   local keep = {}
+  local target, full
+  if active and not selected and doc.incomplete and contains(doc.incomplete, cursor[1] - 1, cursor[2]) then
+    if not folded(doc.incomplete.start.row, doc.incomplete['end'].row) then
+      target, full = doc.incomplete, doc.last.asset
+    end
+  end
   for i = first_visible(doc.objects, info.topline - 1), #doc.objects do
     local obj = doc.objects[i]
     local a, b = obj.extent.start, obj.extent['end']
@@ -272,7 +306,16 @@ function View:draw(v, doc, active, cw, ch)
       break
     end
     if not folded(a.row, b.row) then
-      local lines = source(v.buf, a.row, b.row)
+      local inside = active and not selected and contains(obj.extent, cursor[1] - 1, cursor[2])
+      if inside then
+        -- Preview also works where the surrounding text precludes concealment.
+        target = obj.extent
+        full = doc.assets[want(doc, obj, pt, self.size)]
+        if not full and doc.last and doc.last.id == obj.id then
+          full = doc.last.asset
+        end
+      end
+      local lines = obj.kind == 'inline' and {} or source(v.buf, a.row, b.row)
       local kind = layout.classify(obj, lines)
       if kind then
         local key = want(doc, obj, pt, self.size, cell)
@@ -283,9 +326,16 @@ function View:draw(v, doc, active, cw, ch)
         if asset == nil and current and current.key == key then
           asset = current.asset
         end
-        if asset and not (active and contains(obj.extent, cursor[1] - 1, cursor[2])) then
-          self:place(v, obj, kind, lines, key, asset, width, cw, ch)
-          keep[obj.id] = true
+        if not inside and not (selected and selected(obj.extent)) then
+          if asset then
+            self:place(v, obj, kind, lines, key, asset, width, cw, ch)
+            keep[obj.id] = true
+          end
+          -- A fresh generation often returns the same PNG for every
+          -- neighbor. Only skip redraw if *all* interested splits have it.
+          local path = asset and asset.path or false
+          local previous = doc.showing[key]
+          doc.showing[key] = (previous == nil or previous == path) and path or false
         end
       end
     end
@@ -295,12 +345,17 @@ function View:draw(v, doc, active, cw, ch)
       remove(v, id)
     end
   end
+  if full then
+    preview.show(v, self.graphics, target, full, info, cw, ch)
+  else
+    preview.clear(v)
+  end
 end
 
 ---@param docs table<integer,curtain.Document>
 function View:update(docs)
   for _, doc in pairs(docs) do
-    doc.wanted = {}
+    doc.wanted, doc.showing = {}, {}
   end
   local visible = {}
   for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do
@@ -318,10 +373,16 @@ function View:update(docs)
   local cw, ch = self.graphics:cell()
   cw, ch = math.max(1, math.floor(cw + 0.5)), math.max(1, math.floor(ch + 0.5))
   local active = api.nvim_get_current_win()
+  -- Read the active selection before any temporary window switch.
+  if visible[active] then
+    local buf = visible[active]
+    self:draw(self.windows[active] or self:acquire(active, buf), docs[buf], true, cw, ch)
+    visible[active] = nil
+  end
   for win, buf in pairs(visible) do
     local v = self.windows[win] or self:acquire(win, buf)
     api.nvim_win_call(win, function()
-      self:draw(v, docs[buf], win == active, cw, ch)
+      self:draw(v, docs[buf], false, cw, ch)
     end)
   end
   self.graphics:finish()
