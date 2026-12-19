@@ -61,7 +61,10 @@ impl Task {
                 });
                 let project = Project::new(source, root, overlays, env);
                 let snapshot = Snapshot::compile_indexed(project, candidates);
-                comemo::evict(30);
+                // Each cold generation can retain an entire paged document.
+                // Keep hot entries and enough history for both worker lanes,
+                // not dozens of obsolete layouts during continuous edits.
+                comemo::evict(3);
                 Ok(Output::Compiled(Arc::new(snapshot)))
             }
             Self::Render {

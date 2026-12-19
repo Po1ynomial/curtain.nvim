@@ -1,8 +1,8 @@
 # curtain.nvim
 
-Curtain renders Typst equations as images inside Neovim. Place the cursor on an equation to reveal its source in the active window. Other splits keep showing the image, with display math sized for each window.
+Curtain renders Typst equations as images inside Neovim. Move onto an equation to edit its source with a live preview above or below it. Other splits keep showing the image, with display math sized for each window.
 
-![The same Typst buffer in two Kitty splits, with the source of the sum visible only in the left split](docs/split.png)
+![The same Typst sum shown as source with a live preview on the left and as a concealed image on the right](docs/split.png)
 
 ## Try it
 
@@ -35,13 +35,19 @@ The default project root uses `vim.fs.root()` with `typst.toml`, then `.git`, th
 | `:CurtainToggle` | `require('curtain').toggle()` | Switch the current buffer on or off |
 | `:CurtainRerender` | `require('curtain').rerender()` | Recheck dependencies for all attached buffers or retry a failed service |
 
+## Editing
+
+- Move onto either `$` or anywhere between the delimiters. Curtain reveals the source in the active window and requests a full image, even when inline concealment needed to clip it. The preview uses virtual lines, fits the available width and switches sides when necessary. Moving past the closing `$` restores the cached image.
+- Typing updates the preview without a debounce timer. If Typst cannot render the edit, Curtain keeps the last successful preview for that equation, not a concealed image of the failed edit. Deleting the equation clears it. No image is available for a brand-new invalid equation.
+- Visual and Select modes reveal intersecting equations, including blockwise selections, without showing a preview. Other windows keep their own rendering and fold state.
+
 ## Presentation and limits
 
 - Inline concealment uses a one-row image grid. Small vertical overflows are clipped rather than shrinking the glyphs. Splits share the same inline size; normal Neovim line wrapping or truncation still applies.
 - Standalone displays are centered and proportionally fitted to the window. Typst measures the complete equation, including the number and gutter, before any width constraint is applied. For single-line displays with text on one side, the image goes above a suffix or below a prefix. Labels remain text.
 - Multiline inline equations, displays surrounded by text on both sides and multiline displays with mixed boundaries remain source. Folded equations are skipped. An unavailable render never conceals the source.
 - The [Lua session](lua/curtain/session.lua) combines viewport demand across windows. Each [window](lua/curtain/view.lua) uses a scoped extmark namespace with local `conceallevel=2` and `concealcursor=nivc`. The [Kitty backend](lua/curtain/kitty.lua) shares identical image grids and deletes unused ones.
-- This is the Milestone 2 graphical client. Live preview while editing and selection-specific reveal are not implemented yet. Only Typst math is supported.
+- Only Typst math is supported. Preview requires space for at least one virtual line. Curtain does not display compiler diagnostics or highlight subexpressions.
 
 ## Verify
 
@@ -50,7 +56,7 @@ cargo test --manifest-path service/Cargo.toml --release --locked
 for test in tests/*.lua; do nvim --headless --clean -l "$test" || exit 1; done
 ```
 
-The [geometry test](tests/geometry.lua) checks reference PNG and placement dimensions for 26 formulas at three terminal cell sizes. The graphical integration test runs the actual service and checks Neovim windows and extmarks, intercepting terminal writes. Use the fixture above for a real Kitty check: `:vsplit`, `:vertical resize 45`, then `5G` to reveal the sum in only the active window.
+The [geometry test](tests/geometry.lua) checks reference PNG and placement dimensions for 26 formulas at three terminal cell sizes. The [window](tests/plugin.lua) and [editing](tests/preview.lua) tests run the actual service and Neovim, intercepting only terminal graphics writes. Use the fixture above for a real Kitty check: `:vsplit`, `:vertical resize 45`, then `5G` to preview the sum in only the active window. See [acceptance checks](docs/acceptance.md) for UI latency, screen measurements and the large-document stress test.
 
 To inspect the images from the original in-memory fixture, run `cargo run --manifest-path service/Cargo.toml --release --locked --example render`. See the [native capture experiment](docs/probe.md) for the fixture and its known limits.
 
@@ -60,7 +66,7 @@ To inspect the images from the original in-memory fixture, run `cargo run --mani
 - [Session](service/src/session.rs) accepts one aggregate demand per buffer, potentially at multiple widths. It prioritizes preview over visible and prefetched results, drops superseded work, and only accepts results from the current generation. Two workers service independent documents. A Typst call already in progress cannot be interrupted.
 - [World](service/src/world.rs) compiles the actual buffer as the entry point. Open buffers override files, including imported modules. The service supports local files, system and embedded fonts, string-valued `sys.inputs`, a default foreground and Typst packages. Package downloads are enabled unless `settings.offline` is true.
 - [Native capture](service/src/capture.rs) preserves evaluated equations and their styles and locations through Typst layout. The worker can lay one out again at editor geometry with the document introspector. No declaration replay or Tree-sitter. On compilation failure, evaluation tracing can sometimes recover the requested equation without its inherited styles or numbering.
-- [Store](service/src/asset.rs) publishes immutable, content-addressed PNG files under a versioned cache directory. Different sessions and projects can share identical PNGs, not source-only cache keys. The current implementation has no on-disk eviction policy.
+- [Store](service/src/asset.rs) publishes immutable, content-addressed PNG files under a versioned cache directory. Different sessions and projects can share identical PNGs, not source-only cache keys. At an uncontended startup, the service prunes the oldest PNGs to soft limits of 128 MiB and 8,192 files. It never prunes during editing or while another service holds the cache.
 
 See [JSON Lines v1](docs/protocol.md) for the client contract, recovery rules and an executable example.
 
@@ -72,9 +78,9 @@ Sample release run on Apple Silicon, Rust 1.94.0 and Neovim 0.14-dev:
 
 | Numbered equations | p50 | p95 |
 | ---: | ---: | ---: |
-| 1 | 0.35 ms | 0.51 ms |
-| 33 | 1.03 ms | 1.17 ms |
-| 129 | 3.15 ms | 3.59 ms |
-| 513 | 12.44 ms | 12.94 ms |
+| 1 | 0.37 ms | 0.49 ms |
+| 33 | 1.02 ms | 1.32 ms |
+| 129 | 3.08 ms | 3.33 ms |
+| 513 | 12.55 ms | 12.88 ms |
 
 The benchmark edits the first equation in a synthetic document and requests only that image. A large project, many demanded images, or a cold package cache can cost substantially more. All equations are conservatively invalidated by a source edit, even if only one changed.

@@ -1,21 +1,27 @@
 //! Global, content-addressed PNGs. Always render and encode again: neither
 //! source text nor a project path captures all of an equation's dependencies.
 //! Reuse saves disk writes, not rendering time. An encoder change may cause a
-//! harmless miss. There is no eviction or crash-durability guarantee here.
+//! harmless miss. Pruning is best-effort and only runs between sessions.
 
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
 
 use crate::Equation;
 
+const MAX_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_FILES: usize = 8192;
+
 #[derive(Clone)]
 pub struct Store {
     dir: PathBuf,
+    // Keep the shared lock or private temporary directory until the last worker exits.
+    _session: Arc<dyn Send + Sync>,
 }
 
 /// An absolute path and the actual PNG dimensions in pixels, including bleed.
@@ -37,7 +43,18 @@ impl Store {
         }
         let dir = root.join("v1");
         fs::create_dir_all(&dir)?;
-        Ok(Self { dir })
+        if let Some(lock) = start_session(&root, &dir) {
+            return Ok(Self {
+                dir,
+                _session: Arc::new(lock),
+            });
+        }
+        // Never publish unprotected paths that another service could prune.
+        let private = tempfile::tempdir_in(root)?;
+        Ok(Self {
+            dir: private.path().to_owned(),
+            _session: Arc::new(private),
+        })
     }
 
     /// Require finite, positive frame dimensions. Allow at most 8192 px per
@@ -75,6 +92,71 @@ impl Store {
             height: image.height(),
         })
     }
+}
+
+fn start_session(root: &Path, dir: &Path) -> Option<File> {
+    let path = root.join("v1.lock");
+    if !fs::symlink_metadata(dir).ok()?.is_dir()
+        || fs::symlink_metadata(&path).is_ok_and(|m| !ordinary_file(&m))
+    {
+        return None;
+    }
+    let lock = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(path)
+        .ok()?;
+    if lock.try_lock().is_ok() {
+        let _ = prune(dir);
+        lock.unlock().ok()?;
+    }
+    // A concurrent startup may be pruning. Wait before exposing any paths.
+    lock.lock_shared().ok()?;
+    Some(lock)
+}
+
+fn ordinary_file(meta: &fs::Metadata) -> bool {
+    #[cfg(unix)]
+    if std::os::unix::fs::MetadataExt::nlink(meta) != 1 {
+        return false;
+    }
+    meta.is_file()
+}
+
+fn prune(dir: &Path) -> io::Result<()> {
+    let mut files = Vec::new();
+    let mut bytes = 0u64;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(hash) = name.as_encoded_bytes().strip_suffix(b".png") else {
+            continue;
+        };
+        if hash.len() != 64 || !hash.iter().all(|&b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            continue;
+        }
+        let meta = entry.metadata()?; // Does not follow symlinks.
+        if ordinary_file(&meta) {
+            bytes = bytes.saturating_add(meta.len());
+            files.push((meta.modified()?, meta.len(), entry.path()));
+        }
+    }
+    let mut count = files.len();
+    if count > MAX_FILES || bytes > MAX_BYTES {
+        files.sort_unstable_by_key(|file| file.0);
+        for (_, size, path) in files {
+            if count <= MAX_FILES && bytes <= MAX_BYTES {
+                break;
+            }
+            if fs::remove_file(path).is_ok() {
+                bytes -= size;
+                count -= 1;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn check_size(equation: &Equation) -> io::Result<()> {
@@ -179,6 +261,67 @@ mod tests {
         assert_eq!(fs::metadata(again.path).unwrap().modified().unwrap(), past);
         // Same number of transparent pixels, different shape.
         assert_ne!(store.publish(&blank(5.0, 10.25)).unwrap().path, asset.path);
+    }
+
+    #[test]
+    fn prunes_oldest_only_after_all_stores_and_clones_exit() {
+        let root = tempdir().unwrap();
+        let open = || Store::new(root.path().to_owned()).unwrap();
+        let first = open();
+        let worker = first.clone();
+        drop(first);
+        let old = worker.publish(&blank(12., 8.)).unwrap().path;
+        let new = worker.dir.join(format!("{:064x}.png", 1));
+        let file = File::create(&new).unwrap();
+        file.set_len(MAX_BYTES).unwrap();
+        file.set_modified(SystemTime::now() + Duration::from_secs(60))
+            .unwrap();
+        drop(file);
+
+        let second = open();
+        assert_eq!(worker.dir, second.dir);
+        assert!(old.exists());
+        drop(worker);
+        let third = open();
+        assert!(old.exists());
+        drop((second, third));
+        let _next = open();
+        assert!(!old.exists());
+        assert!(new.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pruning_skips_links_directories_and_unrelated_names() {
+        let root = tempdir().unwrap();
+        let dir = root.path().join("v1");
+        fs::create_dir(&dir).unwrap();
+        let png = |i: u8| dir.join(format!("{i:064x}.png"));
+        let unrelated = dir.join(format!("{}.png", "g".repeat(64)));
+        fs::write(&unrelated, b"keep").unwrap();
+        std::os::unix::fs::symlink(&unrelated, png(1)).unwrap();
+        fs::write(dir.join("other.png"), b"keep").unwrap();
+        fs::hard_link(dir.join("other.png"), png(2)).unwrap();
+        fs::create_dir(png(3)).unwrap();
+        let file = File::create(png(4)).unwrap();
+        file.set_len(MAX_BYTES + 1).unwrap();
+        file.set_modified(SystemTime::now() + Duration::from_secs(60))
+            .unwrap();
+        let _store = Store::new(root.path().to_owned()).unwrap();
+        assert!(!png(4).exists());
+        assert_eq!(fs::read_dir(dir).unwrap().count(), 5);
+    }
+
+    #[test]
+    fn unavailable_lock_isolates_active_assets() {
+        let root = tempdir().unwrap();
+        fs::create_dir(root.path().join("v1.lock")).unwrap();
+        let store = Store::new(root.path().to_owned()).unwrap();
+        let path = store.publish(&blank(12., 8.)).unwrap().path;
+        assert!(!path.starts_with(root.path().join("v1")));
+        assert!(path.exists());
+        drop(store);
+        assert!(!path.exists());
     }
 
     #[test]

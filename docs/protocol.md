@@ -38,12 +38,21 @@ The service emits `{"v":1,"id":null,"event":"ready"}` once it accepts commands. 
 `open`, `edit`, `replace` and `revalidate` produce a full `objects` event for each affected target before completion. Importers invalidated by another buffer's overlay receive a separate `objects` event with `id:null`. The event for the example above is:
 
 ```json
-{"v":1,"id":1,"event":"objects","doc":7,"revision":1,"generation":1,"objects":[{"id":1,"render_revision":1,"kind":"inline","extent":{"start":{"row":0,"col":0},"end":{"row":0,"col":3}},"fragments":[{"start":{"row":0,"col":0},"end":{"row":0,"col":3}}]}]}
+{"v":1,"id":1,"event":"objects","doc":7,"revision":1,"generation":1,"objects":[{"id":1,"render_revision":1,"kind":"inline","extent":{"start":{"row":0,"col":0},"end":{"row":0,"col":3}},"fragments":[{"start":{"row":0,"col":0},"end":{"row":0,"col":3}}]}],"incomplete":[]}
 ```
 
 - `revision` belongs to the client and changes with buffer text. `generation` belongs to the service and also changes on external invalidation, including unsaved imports. A generation is meaningful only in the current process.
-- Object IDs are local to an open document. The service reconciles opening delimiters through edits, using source order for equally sized groups in ambiguous rewrites. Do not keep presenting an object missing from the latest index. `render_revision` currently advances conservatively for all objects on invalidation.
-- `extent` is half-open, including both delimiters and excluding any label. Rows and UTF-8 byte columns are zero-based. `fragments` contain the nonempty per-line ranges inside that extent. `kind` is `inline` or `block` per native Typst syntax; it does not decide whether a window can safely conceal the object.
+- Object IDs are local to an open document. The service tracks opening delimiters through edits. In ambiguous bulk rewrites it pairs them in source order only when the same sequence of dollar signs still acts as openers. `render_revision` currently advances conservatively for all objects on invalidation.
+- Each event replaces both lists. Only `objects` are render candidates. Their `extent` is half-open, including both delimiters and excluding any label. Rows and UTF-8 byte columns are zero-based. `fragments` contain the nonempty per-line ranges inside that extent. `kind` is `inline` or `block` per native Typst syntax; it does not decide whether a window can safely conceal the object.
+- `incomplete` lists `{id,extent}` in source order for previously valid equations whose opening `$` survives but whose syntax is now broken. The extent covers the current parsed equation, even if the closing `$` is missing. Newly typed broken equations have no ID and are omitted.
+
+For example, editing `$x$` to `$x^$` gives:
+
+```json
+{"v":1,"id":3,"event":"objects","doc":7,"revision":2,"generation":2,"objects":[],"incomplete":[{"id":1,"extent":{"start":{"row":0,"col":0},"end":{"row":0,"col":4}}}]}
+```
+
+The client may retain the last successful preview for an `incomplete` ID, but must leave the source visible. Demanding that ID returns `invalid_demand`. Repairing the equation moves the same ID back to `objects`. Discard the preview if the ID disappears from both lists, for example when the opening `$` is deleted, escaped or no longer in discoverable markup.
 
 ## Demand and results
 
@@ -62,6 +71,10 @@ A successful demand streams one `rendered` event per unique key, followed by `do
 - `ready`: an absolute local PNG path and actual pixel dimensions including bleed. Files are shared and must not be modified or deleted by the client. `origin` is `document` or lower-fidelity `trace`. Cross-session reuse verifies encoded content, not just source text; it saves writes rather than compilation.
 - `unavailable`: no `asset` or `origin`. Leave the source visible. This includes missing or ambiguous captures, unreached expressions, Typst layout errors and images exceeding the raster limits (8192 pixels per side or 4,194,304 total). There is no diagnostic feed.
 - A superseding demand or invalidation can terminate the old request early with `done` / `cancelled`. Already running calls may finish internally. Only present results matching the current process, outstanding request, document, revision, generation, object and geometry. Never interpret a terminal `done` as an image.
+
+## Asset lifetime
+
+Treat paths as opaque and valid only during the service session. The store takes a shared lock on `v1.lock` for its lifetime. When an exclusive lock is available before startup, it prunes ordinary hash-named PNGs, oldest modification time first, to 8,192 files and 128 MiB. These are soft limits: no eviction runs during active sessions. If the shared lock is unavailable due to a filesystem error, the store uses a private temporary directory instead of exposing unprotected shared assets.
 
 ## Recovery
 
