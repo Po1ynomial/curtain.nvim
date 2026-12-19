@@ -3,7 +3,7 @@
 use std::hint::black_box;
 use std::time::{Duration, Instant};
 
-use curtain_probe::{Origin, Snapshot, world::Project};
+use curtain_service::{Origin, Snapshot, world::Project};
 
 fn main() {
     println!("µs p50/p95, 100 distinct warm edits per case");

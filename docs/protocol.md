@@ -1,0 +1,66 @@
+# Curtain service · JSON Lines v1
+
+Start one `curtain-service --cache-dir ABSOLUTE_PATH` process per editor. Pass `vim.fn.stdpath('cache') .. '/curtain'` as a single argument. The service creates the `v1` subdirectory. Standard input and output carry one UTF-8 JSON object per line; stderr is not part of the protocol. Buffer partial lines across channel callbacks. All examples use small, nonnegative integer IDs; clients using Lua numbers should stay within the exact integer range.
+
+## Try it
+
+From the repository root after building the release binary:
+
+```sh
+service/target/release/curtain-service --cache-dir "$PWD/service/target/manual" <<'EOF'
+{"v":1,"id":1,"op":"open","doc":7,"revision":1,"path":"/tmp/main.typ","root":"/tmp","text":"$x$","settings":{"offline":true,"foreground":[220,220,220]}}
+{"v":1,"id":2,"op":"demand","doc":7,"revision":1,"generation":1,"items":[{"object":1,"width_pt":220,"size_pt":11,"priority":"preview"}]}
+EOF
+```
+
+In this fresh-process example the first generation and object ID are both 1. **Use the values returned by `objects`**, not calculated IDs, in a real client. EOF drains outstanding work. `shutdown` cancels it instead.
+
+## Lifecycle
+
+The service emits `{"v":1,"id":null,"event":"ready"}` once it accepts commands. Each request has `v:1`, a unique `id`, `op` and the fields below. Responses may interleave. Each request ends with **one** `done` (`status: "ok"` or `"cancelled"`) or `error` (`code` and `message`). `ready`, unsolicited `objects` notifications and malformed requests with no recoverable ID use `id:null`.
+
+| Operation | Fields beyond `v`, `id`, `op` | Semantics |
+| --- | --- | --- |
+| `open` | `doc`, `revision`, `root`, `path`, `text`, optional `settings` | Attach a new document. Paths must be absolute, normalized and unique per open buffer. The entry file must be under `root` but need not exist yet. |
+| `edit` | `doc`, `base`, `revision`, `first`, `last`, `lines` | Replace old rows `[first,last)` with an array of lines. `base` must equal the current revision, and `revision` must increase. |
+| `replace` | `doc`, `revision`, `text` | Full resynchronization. Revision must increase, no base required. |
+| `demand` | `doc`, `revision`, `generation`, `items` | Replace all outstanding demand for this document. Send `[]` to cancel. |
+| `revalidate` | optional `doc` | Invalidate one or all documents, retaining buffer text and identity. Send on focus, writes or explicit rerender. Disk dependencies are read again on the next cache miss. |
+| `close` | `doc` | Cancel pending demand and remove the document and its overlay. |
+| `shutdown` | none | Cancel pending demand, acknowledge, exit. |
+
+`settings` accepts `inputs` (string-to-string dictionary), `offline` (default `false`, disables package downloads but permits installed packages), and `foreground` (three 8-bit RGB channels, default black). The editor supplies the current `Normal` foreground. Reopen to change these settings or the project root. Use a trusted cache and a narrowly scoped project root. Canonical path checks reject disk symlinks resolving outside the root but are not a filesystem sandbox.
+
+`text` is all buffer lines joined with LF, without an extra file-ending separator. `lines` must not contain LF within a line. In `on_lines`, send the callback's `firstline` and `lastline` as `first` and `last`, and read `[firstline,new_lastline)` from the new buffer. A client-managed increasing revision counter suffices. See [the headless test](../tests/service.lua).
+
+## Object index
+
+`open`, `edit`, `replace` and `revalidate` produce a full `objects` event for each affected target before completion. Importers invalidated by another buffer's overlay receive a separate `objects` event with `id:null`. The event for the example above is:
+
+```json
+{"v":1,"id":1,"event":"objects","doc":7,"revision":1,"generation":1,"objects":[{"id":1,"render_revision":1,"kind":"inline","extent":{"start":{"row":0,"col":0},"end":{"row":0,"col":3}},"fragments":[{"start":{"row":0,"col":0},"end":{"row":0,"col":3}}]}]}
+```
+
+- `revision` belongs to the client and changes with buffer text. `generation` belongs to the service and also changes on external invalidation, including unsaved imports. A generation is meaningful only in the current process.
+- Object IDs are local to an open document. The service reconciles opening delimiters through edits, using source order for equally sized groups in ambiguous rewrites. Do not keep presenting an object missing from the latest index. `render_revision` currently advances conservatively for all objects on invalidation.
+- `extent` is half-open, including both delimiters and excluding any label. Rows and UTF-8 byte columns are zero-based. `fragments` contain the nonempty per-line ranges inside that extent. `kind` is `inline` or `block` per native Typst syntax; it does not decide whether a window can safely conceal the object.
+
+## Demand and results
+
+Combine requirements from all windows showing a buffer in **one** demand. Each item has `object`, integer `width_pt` (1–4094), integer `size_pt` (1–256), and optional `priority`: `preview`, `visible` (default) or `prefetch`. Width constrains display layout; inline math uses its natural width. Identical `(object,width_pt,size_pt)` tuples are deduplicated, using the highest priority. Order is not guaranteed. The last 256 results per document generation are retained in memory.
+
+A successful demand streams one `rendered` event per unique key, followed by `done`. Example shape, with an abbreviated path:
+
+```json
+{"v":1,"id":2,"event":"rendered","doc":7,"revision":1,"generation":1,"object":1,"width_pt":220,"size_pt":11,"render_revision":1,"status":"ready","asset":{"path":"/cache/curtain/v1/….png","width":17,"height":19},"origin":"document"}
+```
+
+- `ready`: an absolute local PNG path and actual pixel dimensions including bleed. Files are shared and must not be modified or deleted by the client. `origin` is `document` or lower-fidelity `trace`. Cross-session reuse verifies encoded content, not just source text; it saves writes rather than compilation.
+- `unavailable`: no `asset` or `origin`. Leave the source visible. This includes missing or ambiguous captures, unreached expressions, Typst layout errors and images exceeding the raster limits (8192 pixels per side or 4,194,304 total). There is no diagnostic feed.
+- A superseding demand or invalidation can terminate the old request early with `done` / `cancelled`. Already running calls may finish internally. Only present results matching the current process, outstanding request, document, revision, generation, object and geometry. Never interpret a terminal `done` as an image.
+
+## Recovery
+
+`resync` means the edit base or line splice is invalid: send a newer `replace` snapshot. `stale_revision` and `stale_demand` reject old messages without mutation; use the latest acknowledged index. `invalid_demand` leaves any prior request active. Other errors include `version`, `invalid_request`, `not_open`, `already_open`, `invalid_path` and `worker`. Operational failures are distinct from an individual `unavailable` result.
+
+On process failure, discard in-flight requests and process-local identifiers. Start a fresh service, reopen **all** attached buffers with full text and settings, then submit fresh demand against the returned indices. If external cleanup removed a cached file, `revalidate` and demand it again.

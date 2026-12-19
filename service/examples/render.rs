@@ -1,7 +1,7 @@
 use std::error::Error;
 use std::path::PathBuf;
 
-use curtain_probe::{Snapshot, world::Project};
+use curtain_service::{Snapshot, world::Project};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target/probe");

@@ -1,7 +1,8 @@
-//! Milestone 0: can an equation from a real document be laid out again
-//! independently, without constructing and compiling a declaration prelude?
+//! Native Typst document discovery, capture and independent equation layout.
+pub mod asset;
 mod capture;
 pub mod discover;
+pub mod document;
 mod trace;
 pub mod world;
 
@@ -24,15 +25,17 @@ use capture::Capture;
 use discover::{Candidate, discover};
 use world::Project;
 
-/// Borrow the project so the source cannot change under a compiled document.
-pub struct Snapshot<'a> {
-    world: &'a Project,
+/// A compiled revision owns its immutable world, even if the editor has
+/// already moved on to a different revision of the same buffer.
+pub struct Snapshot {
+    world: Project,
     candidates: Vec<Candidate>,
     document: SourceResult<PagedDocument>,
     captures: HashMap<Span, Option<Capture>>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Origin {
     Document,
     Trace,
@@ -52,10 +55,14 @@ struct LayoutInput<'a> {
     origin: Origin,
 }
 
-impl<'a> Snapshot<'a> {
-    pub fn compile(world: &'a Project) -> Self {
-        let candidates = discover(world.source_file());
-        let document = typst::compile::<PagedDocument>(world).output;
+impl Snapshot {
+    pub fn compile(world: &Project) -> Self {
+        Self::compile_indexed(world.clone(), discover(world.source_file()))
+    }
+
+    /// `candidates` must come from the same source revision as `world`.
+    pub fn compile_indexed(world: Project, candidates: Vec<Candidate>) -> Self {
+        let document = typst::compile::<PagedDocument>(&world).output;
         let captures = document.as_ref().map(capture::collect).unwrap_or_default();
         Self {
             world,
@@ -63,6 +70,10 @@ impl<'a> Snapshot<'a> {
             document,
             captures,
         }
+    }
+
+    pub fn dependencies(&self) -> Vec<std::path::PathBuf> {
+        self.world.dependencies()
     }
 
     pub fn candidates(&self) -> &[Candidate] {
@@ -94,7 +105,7 @@ impl<'a> Snapshot<'a> {
             Err(_) => {
                 // No final layout or inherited show rules. Still evaluate the exact
                 // source expression, never a copy of its enclosing declarations.
-                let content = trace::trace_equation(self.world, span)?;
+                let content = trace::trace_equation(&self.world, span)?;
                 let mut styles = self.world.library().styles.clone();
                 styles.set(TargetElem::target, Target::Paged);
                 Some(LayoutInput {
@@ -144,7 +155,7 @@ impl<'a> Snapshot<'a> {
             Abs::inf()
         };
         let region = Region::new(Size::new(width, Abs::inf()), Axes::splat(false));
-        let world: &dyn World = self.world;
+        let world: &dyn World = &self.world;
         let mut sink = Sink::new();
         let trace = Traced::default();
         let mut engine = Engine {

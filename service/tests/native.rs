@@ -1,4 +1,4 @@
-use curtain_probe::{Equation, Origin, Snapshot, world::Project};
+use curtain_service::{Equation, Origin, Snapshot, world::Project};
 use typst::foundations::NativeElement;
 use typst::introspection::Introspector;
 use typst::layout::{Frame, FrameItem};

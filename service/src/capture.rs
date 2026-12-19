@@ -15,16 +15,15 @@ use typst::utils::LazyHash;
 use typst::{Library, LibraryExt};
 use typst_layout::PagedDocument;
 
-pub(crate) static ORIGINAL: LazyLock<LazyHash<Library>> =
-    LazyLock::new(|| LazyHash::new(Library::default()));
+pub(crate) static ORIGINAL: LazyLock<Library> = LazyLock::new(Library::default);
 
-pub(crate) static INSTRUMENTED: LazyLock<LazyHash<Library>> = LazyLock::new(|| {
-    let mut library = (**ORIGINAL).clone();
+/// Install the same capture rule on both the probe and configured libraries.
+pub(crate) fn instrumented(mut library: Library) -> LazyHash<Library> {
     library
         .rules
         .replace::<EquationElem>(Target::Paged, capture);
     LazyHash::new(library)
-});
+}
 
 // Private frame annotation, not an element visible to query(), counters or
 // references. Keep the real equation location on the native layouter.
@@ -92,4 +91,46 @@ pub(crate) fn collect(document: &PagedDocument) -> HashMap<Span, Option<Capture>
         visit(&page.frame, &mut captures);
     }
     captures
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::Snapshot;
+    use crate::world::{Environment, Project, file_id};
+    use typst::syntax::Source;
+
+    #[test]
+    fn captured_styles_use_foreground_unless_the_document_sets_fill() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let id = file_id(root, &root.join("main.typ")).unwrap();
+        let main = Source::new(
+            id,
+            r#"
+            #assert(sys.inputs.mode == "editor")
+            #datetime.today()
+            $x$
+            #set text(fill: rgb("ff0000"))
+            $y$
+        "#
+            .into(),
+        );
+        let env = Environment::new(
+            [("mode".into(), "editor".into())].into(),
+            false,
+            [0, 0, 255],
+        );
+        let project = Project::new(main, root.into(), Default::default(), &env);
+        let snapshot = Snapshot::compile(&project);
+        snapshot.document().as_ref().unwrap();
+        let render = |index| {
+            snapshot
+                .layout(index, 240., 11.)
+                .unwrap()
+                .unwrap()
+                .rasterize()
+        };
+        assert!(render(0).pixels().iter().any(|p| p.blue() > p.red()));
+        assert!(render(1).pixels().iter().any(|p| p.red() > p.blue()));
+    }
 }
