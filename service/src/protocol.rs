@@ -89,8 +89,6 @@ pub struct Key {
     pub size_pt: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cell: Option<curtain_service::Cell>,
-    #[serde(default)]
-    pub canvas: curtain_service::Canvas,
 }
 
 #[derive(Deserialize)]

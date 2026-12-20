@@ -77,7 +77,7 @@ impl Task {
                     index,
                     key.width_pt.into(),
                     key.size_pt.into(),
-                    key.cell.map(|cell| (cell, key.canvas)),
+                    key.cell,
                 ) {
                     Ok(Some(equation)) => match store.publish(&equation) {
                         Ok(asset) => Outcome::Ready {

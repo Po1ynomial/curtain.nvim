@@ -26,6 +26,9 @@ local selection = require('curtain.selection')
 ---@field width integer
 ---@field height integer
 
+---@class curtain.Rendering: curtain.Asset
+---@field clipped? curtain.Asset One-row crop, only for overflowing inline math
+
 ---@class curtain.Placement
 ---@field marks integer[]
 ---@field graphic integer
@@ -195,7 +198,6 @@ function View.key(item)
     item.size_pt,
     cell and cell.width or 0,
     cell and cell.height or 0,
-    item.canvas or 'conceal',
   }, ':')
 end
 
@@ -204,16 +206,17 @@ end
 ---@param width integer
 ---@param size integer
 ---@param cell {width:integer,height:integer}
----@param canvas 'conceal'|'preview'
-local function want(doc, obj, width, size, cell, canvas)
-  -- Inline layout has natural width. Request the same key in every split.
-  local item =
-    { object = obj.id, width_pt = obj.kind == 'inline' and 1 or width, size_pt = size, cell = cell, canvas = canvas }
-  if canvas == 'preview' then
+---@param inside boolean
+local function want(doc, obj, width, size, cell, inside)
+  -- One key per geometry. Another split must not demote the active preview.
+  local item = { object = obj.id, width_pt = obj.kind == 'inline' and 1 or width, size_pt = size, cell = cell }
+  local key = View.key(item)
+  if inside then
     item.priority = 'preview'
   end
-  local key = View.key(item)
-  doc.wanted[key] = item
+  if inside or not doc.wanted[key] then
+    doc.wanted[key] = item
+  end
   return key
 end
 
@@ -313,36 +316,43 @@ function View:draw(v, doc, active, cw, ch)
     end
     if not folded(a.row, b.row) then
       local inside = active and not selected and contains(obj.extent, cursor[1] - 1, cursor[2])
-      if inside then
-        -- Preview also works where the surrounding text precludes concealment.
-        target = obj.extent
-        full = doc.assets[want(doc, obj, pt, self.size, cell, 'preview')]
-        if not full and doc.last and doc.last.id == obj.id then
-          full = doc.last.asset
-        end
-      end
       local lines = obj.kind == 'inline' and {} or source(v.buf, a.row, b.row)
       local kind = layout.classify(obj, lines)
-      if kind then
-        local key = want(doc, obj, pt, self.size, cell, 'conceal')
+      -- Preview also works where the surrounding text precludes concealment.
+      local key = (inside or kind) and want(doc, obj, pt, self.size, cell, inside)
+      if inside then
+        -- Even if an inactive split already shows the same one-row crop,
+        -- a new full image must redraw the preview.
+        doc.showing[key] = false
+        target = obj.extent
+        full = doc.assets[key]
+        if full then
+          if not doc.last or doc.last.asset ~= full then
+            doc.last = { id = obj.id, asset = full }
+          end
+        elseif doc.last and doc.last.id == obj.id then
+          full = doc.last.asset
+        end
+      elseif kind and not (selected and selected(obj.extent)) then
         local current = v.placed[obj.id]
         local asset = doc.assets[key]
+        if asset then
+          asset = asset.clipped or asset
+        end
         -- Until the replacement arrives only keep an already-visible, indirect
         -- hit. An explicit unavailable result (false) always reveals source.
         if asset == nil and current and current.key == key then
           asset = current.asset
         end
-        if not inside and not (selected and selected(obj.extent)) then
-          if asset then
-            self:place(v, obj, kind, lines, key, asset, width, cw, ch)
-            keep[obj.id] = true
-          end
-          -- A fresh generation often returns the same PNG for every
-          -- neighbor. Only skip redraw if *all* interested splits have it.
-          local path = asset and asset.path or false
-          local previous = doc.showing[key]
-          doc.showing[key] = (previous == nil or previous == path) and path or false
+        if asset then
+          self:place(v, obj, kind, lines, key, asset, width, cw, ch)
+          keep[obj.id] = true
         end
+        -- A fresh generation often returns the same PNG for every
+        -- neighbor. Only skip redraw if *all* interested splits have it.
+        local path = asset and asset.path or false
+        local previous = doc.showing[key]
+        doc.showing[key] = (previous == nil or previous == path) and path or false
       end
     end
   end

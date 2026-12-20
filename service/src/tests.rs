@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 
 use crate::world::{Environment, Project, file_id};
-use crate::{Canvas, Cell, Equation, Origin, Snapshot};
+use crate::{Cell, Equation, Origin, Snapshot};
 use typst::foundations::NativeElement;
 use typst::introspection::Introspector;
 use typst::layout::{Frame, FrameItem};
@@ -232,7 +232,7 @@ fn narrow_display_keeps_the_complete_equation_and_number_gutter() {
     };
     let at = |index, width| {
         snapshot
-            .layout_for(index, width, 11., Some((cell, Canvas::Conceal)))
+            .layout_for(index, width, 11., Some(cell))
             .unwrap()
             .unwrap()
     };
@@ -256,19 +256,20 @@ fn tall_inline_math_is_not_clipped_to_paragraph_leading() {
         width: 10.try_into().unwrap(),
         height: 20.try_into().unwrap(),
     };
-    let concealed = snapshot
-        .layout_for(0, 240., 11., Some((cell, Canvas::Conceal)))
+    let equation = snapshot
+        .layout_for(0, 240., 11., Some(cell))
         .unwrap()
-        .unwrap()
-        .rasterize();
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::asset::Store::new(dir.path().into()).unwrap();
+    let asset = store.publish(&equation).unwrap();
+    let image = tiny_skia::Pixmap::load_png(asset.full.path).unwrap();
+    let concealed = tiny_skia::Pixmap::load_png(asset.clipped.unwrap().path).unwrap();
     assert_eq!(concealed.height(), 20);
-    let image = snapshot
-        .layout_for(0, 240., 11., Some((cell, Canvas::Preview)))
-        .unwrap()
-        .unwrap()
-        .rasterize();
+    assert_eq!(image.height(), 40);
     assert_eq!(image.width(), concealed.width());
-    assert!(image.height() > concealed.height());
+    let width = image.width() as usize;
+    assert_eq!(concealed.pixels(), &image.pixels()[10 * width..30 * width]);
     let rows: Vec<_> = image
         .pixels()
         .chunks_exact(image.width() as usize)
@@ -276,6 +277,34 @@ fn tall_inline_math_is_not_clipped_to_paragraph_leading() {
     assert!(rows.first().unwrap().iter().all(|p| p.alpha() == 0));
     assert!(rows.last().unwrap().iter().all(|p| p.alpha() == 0));
     assert!(image.pixels().iter().any(|p| p.alpha() > 0));
+}
+
+#[test]
+fn aligned_displays_preserve_paragraph_leading_independently_of_source_lines() {
+    let cell = Cell {
+        width: 10.try_into().unwrap(),
+        height: 20.try_into().unwrap(),
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let store = crate::asset::Store::new(dir.path().into()).unwrap();
+    for formula in [
+        "$\n x &= 1 \\\n x &= 1 \\\n x &= 1\n$",
+        r"$ x &= 1 \ x &= 1 \ x &= 1 $",
+    ] {
+        let height = |settings: &str| {
+            let snapshot = Snapshot::compile(&project(&format!("{settings}\n{formula}")));
+            let equation = snapshot
+                .layout_for(0, 240., 11., Some(cell))
+                .unwrap()
+                .unwrap();
+            let asset = store.publish(&equation).unwrap();
+            assert!(asset.clipped.is_none());
+            asset.full.height
+        };
+        let default = height("");
+        assert!(height("#set par(leading: 0pt)") < default);
+        assert!(height("#set par(leading: 1em)") > default);
+    }
 }
 
 #[test]

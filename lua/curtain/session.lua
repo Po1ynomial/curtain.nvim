@@ -15,7 +15,7 @@ local View = require('curtain.view')
 ---@field objects? curtain.Object[]
 ---@field incomplete? curtain.Extent Retained syntax range for the last preview only
 ---@field last? {id:integer, asset:curtain.Asset} Last successful full image
----@field assets table<string,curtain.Asset|false>
+---@field assets table<string,curtain.Rendering|false>
 ---@field renders table<integer,integer> Object ID to render revision
 ---@field wanted table<string,table>
 ---@field showing table<string,string|false> Common visible PNG path, if any
@@ -165,11 +165,11 @@ function Session:receive(event)
       return
     end
     doc.assets[key] = event.asset or false
-    if event.asset and doc.showing[key] == event.asset.path then
-      return
-    end
-    if event.canvas == 'preview' and event.asset then
-      doc.last = { id = event.object, asset = event.asset }
+    if event.asset then
+      local shown = event.asset.clipped or event.asset
+      if doc.showing[key] == shown.path then
+        return
+      end
     end
   else
     return
@@ -318,7 +318,7 @@ function Session:attach(buf)
   self:schedule()
 end
 
-local function same_keys(left, right)
+local function same_demand(left, right, assets)
   if not left then
     return not next(right)
   end
@@ -327,8 +327,9 @@ local function same_keys(left, right)
       return false
     end
   end
-  for key in pairs(right) do
-    if not left[key] then
+  for key, item in pairs(right) do
+    -- Cursor movement only changes scheduling for a still-pending render.
+    if not left[key] or (assets[key] == nil and left[key].priority ~= item.priority) then
       return false
     end
   end
@@ -338,7 +339,7 @@ end
 function Session:frame()
   self.view:update(self.docs)
   for _, doc in pairs(self.docs) do
-    if doc.objects and not same_keys(doc.requested, doc.wanted) then
+    if doc.objects and not same_demand(doc.requested, doc.wanted, doc.assets) then
       -- Rust owns the result cache. Don't accumulate metadata for every
       -- window width the user visited during a long editing session.
       for key in pairs(doc.assets) do

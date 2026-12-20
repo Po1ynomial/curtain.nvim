@@ -27,6 +27,13 @@ vim.notify = function(err)
 end
 local curtain = require('curtain')
 local Session = require('curtain.session')
+local send, demands = Session.send, 0
+function Session:send(doc, command)
+  if command.op == 'demand' then
+    demands = demands + 1
+  end
+  return send(self, doc, command)
+end
 local receive, revision = Session.receive, 0
 function Session:receive(event)
   receive(self, event)
@@ -76,6 +83,51 @@ local function edit(text)
   end, 'new object index')
   vim.wait(20)
 end
+local function image_path(win, row)
+  for _, mark in ipairs(marks(win)) do
+    local chunks = mark[4].virt_text
+    if mark[2] == row and chunks then
+      return assert(live[api.nvim_get_hl(0, { name = chunks[1][2] }).fg])
+    end
+  end
+end
+
+local function check_reuse(win)
+  move(0, 0)
+  api.nvim_buf_set_lines(0, 0, -1, false, {
+    '#set par(leading: 1em)',
+    '$x$',
+    '$mat(a,b;c,d;e,f)$',
+    '$frac(1, sqrt(2))$',
+    '$',
+    '  x &= 1 \\',
+    '  x &= 1 \\',
+    '  x &= 1',
+    '$',
+  })
+  vim.cmd('redraw')
+  wait(function()
+    return image_path(win, 1) and image_path(win, 2) and image_path(win, 3) and image_path(win, 4)
+  end, 'shared assets')
+  local requests = demands
+  for _, row in ipairs({ 1, 2, 3, 4 }) do
+    local path, uploads = image_path(win, row), sent
+    move(row, 0)
+    local full, mark = preview(win)
+    assert(full and not image_path(win, row), 'preview must be available synchronously')
+    assert((full ~= path) == (row == 3), 'only the clipped fraction needs a second PNG')
+    if row == 1 or row == 4 then
+      assert(sent == uploads, 'identical placement dimensions must reuse the Kitty grid')
+    end
+    if row == 4 then
+      assert(#mark.virt_lines == 5, 'preview lost the custom spacing between rows')
+    end
+    move(0, 0)
+    assert(image_path(win, row) == path and not preview(win))
+  end
+  assert(demands == requests, 'entering cached equations must not send another demand')
+end
+
 local function run()
   local w = api.nvim_get_current_win()
   api.nvim_buf_set_lines(0, 0, -1, false, {
@@ -156,9 +208,10 @@ local function run()
   local stable = sent
   vim.wait(80)
   assert(sent == stable, 'redraw loop in a stable viewport')
+  vim.cmd('only')
+  check_reuse(active)
   -- Neither delimiter fits in the viewport. Virtual lines still belong to
   -- the active split only, and must follow the cursor inside this equation.
-  vim.cmd('only')
   local tall = { '$' }
   for i = 1, 90 do
     tall[#tall + 1] = i == 45 and ' x + y' or ' '

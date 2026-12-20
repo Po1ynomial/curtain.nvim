@@ -24,9 +24,17 @@ pub struct Store {
     _session: Arc<dyn Send + Sync>,
 }
 
-/// An absolute path and the actual PNG dimensions in pixels, including bleed.
+/// One shared image, plus a compact inline crop only when it cuts through ink.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct Asset {
+    #[serde(flatten)]
+    pub full: Image,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clipped: Option<Image>,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct Image {
     pub path: PathBuf,
     pub width: u32,
     pub height: u32,
@@ -62,7 +70,17 @@ impl Store {
     /// not a bound on renderer scratch space, PNG encoding or concurrent work.
     pub fn publish(&self, equation: &Equation) -> io::Result<Asset> {
         check_size(equation)?;
-        let image = equation.rasterize();
+        let (full, clipped) = equation.images();
+        Ok(Asset {
+            full: self.write(&full)?,
+            clipped: clipped
+                .as_ref()
+                .map(|image| self.write(image))
+                .transpose()?,
+        })
+    }
+
+    fn write(&self, image: &tiny_skia::Pixmap) -> io::Result<Image> {
         let png = image.encode_png().map_err(io::Error::other)?;
 
         // The PNG includes both dimensions and pixels, and no project metadata.
@@ -86,7 +104,7 @@ impl Store {
                 }
             }
         }
-        Ok(Asset {
+        Ok(Image {
             path,
             width: image.width(),
             height: image.height(),
@@ -224,7 +242,20 @@ mod tests {
             origin: Origin::Document,
             pixel_per_pt: 2.,
             bleed: Abs::pt(1.),
+            inline_crop: None,
         }
+    }
+
+    #[test]
+    fn blank_margins_do_not_create_a_second_png() {
+        let root = tempdir().unwrap();
+        let store = Store::new(root.path().to_owned()).unwrap();
+        let mut eq = blank(12., 8.);
+        eq.inline_crop = Some(10);
+        let asset = store.publish(&eq).unwrap();
+        assert_eq!(asset.full.height, 10);
+        assert!(asset.clipped.is_none());
+        assert_eq!(fs::read_dir(&store.dir).unwrap().count(), 1);
     }
 
     #[test]
@@ -233,7 +264,7 @@ mod tests {
         let dir = tempdir().unwrap();
         let root = dir.path().join("curtain");
         let eq = blank(10.25, 5.0);
-        let asset = Store::new(root.clone()).unwrap().publish(&eq).unwrap();
+        let asset = Store::new(root.clone()).unwrap().publish(&eq).unwrap().full;
         assert_eq!(asset.path.parent().unwrap(), root.join("v1"));
         assert_eq!(asset.path.extension().unwrap(), "png");
         let stem = asset.path.file_stem().unwrap().to_str().unwrap();
@@ -256,11 +287,15 @@ mod tests {
                 origin: Origin::Trace,
                 ..eq
             })
-            .unwrap();
+            .unwrap()
+            .full;
         assert_eq!(again.path, asset.path);
         assert_eq!(fs::metadata(again.path).unwrap().modified().unwrap(), past);
         // Same number of transparent pixels, different shape.
-        assert_ne!(store.publish(&blank(5.0, 10.25)).unwrap().path, asset.path);
+        assert_ne!(
+            store.publish(&blank(5.0, 10.25)).unwrap().full.path,
+            asset.path
+        );
     }
 
     #[test]
@@ -270,7 +305,7 @@ mod tests {
         let first = open();
         let worker = first.clone();
         drop(first);
-        let old = worker.publish(&blank(12., 8.)).unwrap().path;
+        let old = worker.publish(&blank(12., 8.)).unwrap().full.path;
         let new = worker.dir.join(format!("{:064x}.png", 1));
         let file = File::create(&new).unwrap();
         file.set_len(MAX_BYTES).unwrap();
@@ -317,7 +352,7 @@ mod tests {
         let root = tempdir().unwrap();
         fs::create_dir(root.path().join("v1.lock")).unwrap();
         let store = Store::new(root.path().to_owned()).unwrap();
-        let path = store.publish(&blank(12., 8.)).unwrap().path;
+        let path = store.publish(&blank(12., 8.)).unwrap().full.path;
         assert!(!path.starts_with(root.path().join("v1")));
         assert!(path.exists());
         drop(store);
@@ -331,7 +366,7 @@ mod tests {
         let publish = |color: Color| {
             let mut eq = blank(12., 8.);
             eq.frame.fill(color);
-            store.publish(&eq).unwrap()
+            store.publish(&eq).unwrap().full
         };
         let red = publish(Color::RED);
         let original = fs::read(&red.path).unwrap();
@@ -346,13 +381,13 @@ mod tests {
         let dir = tempdir().unwrap();
         let store = Store::new(dir.path().to_owned()).unwrap();
         let eq = blank(18., 12.);
-        let path = store.publish(&eq).unwrap().path;
+        let path = store.publish(&eq).unwrap().full.path;
         let expected = fs::read(&path).unwrap();
         let mut damaged = expected.clone();
         *damaged.last_mut().unwrap() ^= 1;
         for bad in [&expected[..expected.len() - 1], &damaged[..]] {
             fs::write(&path, bad).unwrap();
-            assert_eq!(store.publish(&eq).unwrap().path, path);
+            assert_eq!(store.publish(&eq).unwrap().full.path, path);
             assert_eq!(fs::read(&path).unwrap(), expected);
         }
     }
@@ -391,7 +426,7 @@ mod tests {
                 scope.spawn(|| {
                     let eq = blank(240., 40.);
                     start.wait();
-                    let asset = store.publish(&eq).unwrap();
+                    let asset = store.publish(&eq).unwrap().full;
                     assert_eq!(
                         fs::read(asset.path).unwrap(),
                         eq.rasterize().encode_png().unwrap()

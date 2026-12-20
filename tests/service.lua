@@ -92,7 +92,6 @@ local function preview(snapshot)
         width_pt = 220,
         size_pt = 11,
         cell = { width = 10, height = 20 },
-        canvas = 'preview',
         priority = 'preview',
       },
     },

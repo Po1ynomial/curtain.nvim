@@ -1,12 +1,12 @@
--- Reference measurements at an 11 pt baseline, Typst 0.15.1. Exercise the
--- actual service and grid calculation without requiring the old renderer.
+-- Geometry at an 11 pt baseline, Typst 0.15.1. Keep reference widths and
+-- inline placement sizes. Displays use the full image, even for small overflows.
 vim.opt.runtimepath:prepend(vim.fn.getcwd())
 local layout = require('curtain.layout')
 local view = require('curtain.view')
 local client = require('curtain.client')
 local root = vim.fn.tempname()
 local cells = { { width = 7, height = 13 }, { width = 10, height = 20 }, { width = 14, height = 26 } }
--- Source, concealment rows, PNG widths, placement columns, preview rows if different.
+-- Source, placement rows, PNG widths, placement columns, unclipped rows if different.
 local cases = {
   { '$x$', 1, { 7, 11, 15 }, { 1, 1, 1 } },
   { '$i$', 1, { 4, 7, 9 }, { 1, 1, 1 } },
@@ -22,8 +22,8 @@ local cases = {
   { '$x + y + z$', 1, { 52, 80, 105 }, { 7, 8, 8 } },
   { '$ x $', 1, { 7, 11, 15 }, { 1, 1, 1 } },
   { '$ x+y $', 1, { 30, 46, 60 }, { 4, 5, 4 } },
-  { '$ x^2 + y^2 $', 1, { 42, 64, 84 }, { 6, 6, 6 }, 2 },
-  { '$ sqrt(2) $', 1, { 17, 26, 35 }, { 2, 3, 3 }, 2 },
+  { '$ x^2 + y^2 $', 2, { 42, 64, 84 }, { 6, 6, 6 } },
+  { '$ sqrt(2) $', 2, { 17, 26, 35 }, { 2, 3, 3 } },
   { '$ E = m c^2 $', 1, { 51, 78, 102 }, { 7, 8, 7 } },
   { '$ a^2 + b^2 = c^2 $', 1, { 69, 106, 139 }, { 10, 11, 10 } },
   { '$ sum_(k=1)^n k = frac(n (n + 1), 2) $', 3, { 96, 147, 192 }, { 14, 15, 14 } },
@@ -82,11 +82,9 @@ local function run()
     for j, cell in ipairs(cells) do
       -- Deliberately use the same width for all three densities, and a
       -- region too narrow for the last formula. No deduplication or cropping.
-      for _, canvas in ipairs({ 'conceal', 'preview' }) do
-        local item = { object = obj.id, size_pt = 11, width_pt = 100, cell = cell, canvas = canvas }
-        items[#items + 1] = item
-        expected[view.key(item)] = { i, j }
-      end
+      local item = { object = obj.id, size_pt = 11, width_pt = 100, cell = cell }
+      items[#items + 1] = item
+      expected[view.key(item)] = { i, j }
     end
   end
   local results = request({ op = 'demand', doc = 1, revision = 1, generation = index.generation, items = items })
@@ -97,22 +95,21 @@ local function run()
     local i, j = unpack(assert(expected[key]))
     expected[key] = nil
     local case = cases[i]
-    local preview = ev.canvas == 'preview'
-    local kind = not preview and index.objects[i].kind == 'inline' and 'inline' or 'isolated'
+    local kind = index.objects[i].kind == 'inline' and 'inline' or 'isolated'
     local w, h = cells[j].width, cells[j].height
-    local cols, rows = layout.fit(kind, ev.asset, 108, w, h, 296)
-    local got = { ev.asset.width, ev.asset.height, cols, rows }
-    -- Previews get extra rows where concealment clips, not smaller glyphs.
-    local height = preview and case[5] or case[2]
-    local want = { case[3][j], height * h, case[4][j], height }
+    local asset = ev.asset
+    local shown = asset.clipped or asset
+    local cols, rows = layout.fit(kind, shown, 108, w, h, 296)
+    local got = { shown.width, shown.height, cols, rows, asset.width, asset.height }
+    local want = { case[3][j], case[2] * h, case[4][j], case[2], case[3][j], (case[5] or case[2]) * h }
     assert(
       vim.deep_equal(want, got),
-      ('%s %s (%dx%d) expected %s, got %s'):format(ev.canvas, case[1], w, h, vim.inspect(want), vim.inspect(got))
+      ('%s (%dx%d) expected %s, got %s'):format(case[1], w, h, vim.inspect(want), vim.inspect(got))
     )
+    assert((asset.clipped ~= nil) == (case[5] ~= nil), case[1])
   end
 
-  -- Tall inline math can use one PNG for two placements. Reverse the
-  -- priorities to check that scheduling does not select the canvas.
+  -- Both placements request the same asset, regardless of priority.
   local replaced = request({ op = 'replace', doc = 1, revision = 2, text = '$mat(a,b;c,d;e,f)$' })[1]
   local item = { object = replaced.objects[1].id, width_pt = 1, size_pt = 11, cell = cells[1] }
   local both = request({
@@ -120,22 +117,14 @@ local function run()
     doc = 1,
     revision = 2,
     generation = replaced.generation,
-    items = {
-      vim.tbl_extend('force', item, { priority = 'preview' }),
-      vim.tbl_extend('force', item, { canvas = 'preview' }),
-    },
+    items = { item, vim.tbl_extend('force', item, { priority = 'preview' }) },
   })
-  assert(#both == 2)
-  local assets = {}
-  for _, event in ipairs(both) do
-    assets[event.canvas] = event.asset
-  end
-  local concealed, full = assets.conceal, assets.preview
-  assert(concealed.width == 41 and concealed.height == 39)
-  assert(full.path == concealed.path, 'both modes should share identical pixels')
+  assert(#both == 1)
+  local full = both[1].asset
+  assert(not full.clipped and full.width == 41 and full.height == 39)
   local preview_cols, preview_rows = layout.fit('isolated', full, 108, 7, 13, 296)
   assert(preview_cols == 6 and preview_rows == 3)
-  local cols, rows = layout.fit('inline', concealed, 108, 7, 13, 296)
+  local cols, rows = layout.fit('inline', full, 108, 7, 13, 296)
   assert(cols == 2 and rows == 1)
 end
 
@@ -143,4 +132,4 @@ local ok, err = xpcall(run, debug.traceback)
 service:stop()
 vim.fn.delete(root, 'rf')
 assert(ok, err)
-print('curtain: all 78 reference concealments and corresponding preview widths matched')
+print('curtain: 78 placement and full-image geometry checks passed')

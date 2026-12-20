@@ -22,7 +22,7 @@ use typst::layout::{Abs, Axes, FixedAlignment, Frame, Length, Region, Sides, Siz
 use typst::math::EquationElem;
 use typst::model::ParElem;
 use typst::syntax::Span;
-use typst::text::{TextElem, TextSize};
+use typst::text::{BottomEdge, BottomEdgeMetric, TextElem, TextSize, TopEdge, TopEdgeMetric};
 use typst::utils::{Protected, Scalar};
 use typst_layout::{Page, PagedDocument};
 
@@ -53,22 +53,12 @@ pub struct Cell {
     pub height: NonZeroU16,
 }
 
-/// Canvas bounds affect layout independently of scheduling priority.
-#[derive(
-    Debug, Clone, Copy, Default, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum Canvas {
-    #[default]
-    Conceal,
-    Preview,
-}
-
 pub struct Equation {
     pub frame: Frame,
     pub origin: Origin,
     pixel_per_pt: f32,
     bleed: Abs,
+    inline_crop: Option<u32>,
 }
 
 /// Keep the introspector paired with the layout callback that captured its location.
@@ -168,7 +158,7 @@ impl Snapshot {
         index: usize,
         width_pt: f64,
         size_pt: f64,
-        grid: Option<(Cell, Canvas)>,
+        cell: Option<Cell>,
     ) -> SourceResult<Option<Equation>> {
         let Some(candidate) = self.candidates.get(index) else {
             return Ok(None);
@@ -188,10 +178,15 @@ impl Snapshot {
         else {
             return Ok(None);
         };
-        // Only concealment may borrow space from the paragraph's leading.
-        // Preview needs the full ascent and descent before snapping to rows.
-        if !matches!(grid, Some((_, Canvas::Conceal))) {
-            styles.set(ParElem::leading, Length::zero());
+        // Measure the entire inline frame instead of borrowing space from
+        // adjacent lines. Never zero paragraph leading: Typst also uses it
+        // *between* rows of an aligned equation.
+        if !candidate.block {
+            styles.set(TextElem::top_edge, TopEdge::Metric(TopEdgeMetric::Bounds));
+            styles.set(
+                TextElem::bottom_edge,
+                BottomEdge::Metric(BottomEdgeMetric::Bounds),
+            );
         }
         styles.set(ParElem::first_line_indent, Default::default());
         styles.set(ParElem::hanging_indent, Length::zero());
@@ -229,37 +224,38 @@ impl Snapshot {
         if !delayed.is_empty() {
             return Err(delayed);
         }
-        let (pixel_per_pt, bleed) = if let Some((cell, canvas)) = grid {
+        let (pixel_per_pt, bleed, inline_crop) = if let Some(cell) = cell {
             let multiline = self.world.source_file().text()[candidate.range.clone()].contains('\n');
             let baseline = Abs::pt(size_pt);
             let cell_width = baseline * f64::from(cell.width.get()) / f64::from(cell.height.get());
-            fit_canvas(&mut frame, baseline, cell_width, multiline, canvas);
+            fit_canvas(&mut frame, baseline, cell_width, multiline);
             let ppi = (f64::from(cell.height.get()) * 72. / size_pt)
                 .floor()
                 .max(72.);
-            (ppi as f32 / 72., Abs::zero())
+            let scale = ppi as f32 / 72.;
+            // Compact two-row inline math into one text row. Taller images
+            // already use proportional one-row placement of the full PNG.
+            let crop = (!candidate.block && !multiline && frame.height() == baseline * 2.)
+                .then(|| (size_pt as f32 * scale).round().max(1.) as u32);
+            (scale, Abs::zero(), crop)
         } else {
-            (2., Abs::pt(1.))
+            (2., Abs::pt(1.), None)
         };
         Ok(Some(Equation {
             frame,
             origin,
             pixel_per_pt,
             bleed,
+            inline_crop,
         }))
     }
 }
 
-/// Keep the same glyph scale and horizontal extent in both modes. Only
-/// single-line concealment may clip a small overflow instead of adding a row.
-fn fit_canvas(frame: &mut Frame, baseline: Abs, cell_width: Abs, multiline: bool, canvas: Canvas) {
+/// One unclipped canvas for every placement of this equation.
+fn fit_canvas(frame: &mut Frame, baseline: Abs, cell_width: Abs, multiline: bool) {
     let cells = |n: f64| (n - 0.001).ceil().max(1.);
     let mut size = frame.size();
-    size.y = if canvas == Canvas::Conceal && !multiline && size.y <= baseline * 1.5 {
-        baseline
-    } else {
-        baseline * cells(size.y / baseline)
-    };
+    size.y = baseline * cells(size.y / baseline);
     if multiline {
         size.x = cell_width * cells(size.x / cell_width);
     }
@@ -267,6 +263,29 @@ fn fit_canvas(frame: &mut Frame, baseline: Abs, cell_width: Abs, multiline: bool
 }
 
 impl Equation {
+    /// Rasterize once. If the one-row crop discards only transparent pixels,
+    /// it is already the complete image and can serve both placements.
+    fn images(&self) -> (tiny_skia::Pixmap, Option<tiny_skia::Pixmap>) {
+        let full = self.rasterize();
+        let Some(height) = self.inline_crop.filter(|&h| h < full.height()) else {
+            return (full, None);
+        };
+        let top = (full.height() - height) / 2;
+        let rect = tiny_skia::IntRect::from_xywh(0, top as i32, full.width(), height).unwrap();
+        let compact = full.clone_rect(rect).unwrap();
+        let pixels = full.pixels();
+        let at = |row: u32| (row * full.width()) as usize;
+        let clips_ink = pixels[..at(top)]
+            .iter()
+            .chain(&pixels[at(top + height)..])
+            .any(|p| p.alpha() > 0);
+        if clips_ink {
+            (full, Some(compact))
+        } else {
+            (compact, None)
+        }
+    }
+
     /// Rasterize on a transparent background using the layout's density.
     pub fn rasterize(&self) -> tiny_skia::Pixmap {
         let page = Page {
