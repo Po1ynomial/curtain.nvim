@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: cargo fmt --manifest-path service/Cargo.toml --all --check
+      - uses: JohnnyMorganz/stylua-action@76fd70c03e6340ceaf673366712db9b20560b402 # v5.0.0
+        with:
+          token: ${{ github.token }}
+          version: v2.7.0
+          args: --check lua tests
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: service
+      - run: cargo clippy --manifest-path service/Cargo.toml --release --locked --all-targets -- -D warnings
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            platform: linux-x86_64
+          - os: macos-15
+            platform: macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: service
+      - run: cargo build --manifest-path service/Cargo.toml --release --locked
+      - run: cargo test --manifest-path service/Cargo.toml --release --locked
+      - name: Headless tests (Neovim 0.13)
+        env:
+          NVIM_VERSION: v0.13.0
+        shell: bash
+        run: &headless |
+          dir="$RUNNER_TEMP/nvim-$NVIM_VERSION"
+          mkdir -p "$dir"
+          curl -fsSL --retry 3 "https://github.com/neovim/neovim/releases/download/$NVIM_VERSION/nvim-${{ matrix.platform }}.tar.gz" |
+            tar -xz -C "$dir" --strip-components=1
+          export PATH="$dir/bin:$PATH"
+          for test in tests/*.lua; do
+            nvim --headless --clean -l "$test"
+          done
+      - name: Headless tests (Neovim nightly)
+        continue-on-error: true
+        env:
+          NVIM_VERSION: nightly
+        shell: bash
+        run: *headless
