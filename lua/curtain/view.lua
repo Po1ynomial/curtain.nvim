@@ -31,7 +31,7 @@ local selection = require('curtain.selection')
 
 ---@class curtain.Placement
 ---@field marks integer[]
----@field graphic integer
+---@field graphic curtain.Grid
 ---@field key string
 ---@field asset curtain.Asset
 ---@field first integer
@@ -120,16 +120,49 @@ function View:reset()
   self.graphics:reset()
 end
 
-local function remove(view, id)
-  for _, mark in ipairs(view.placed[id].marks) do
+local function extent_of(p)
+  return {
+    start = { row = p.first, col = p.start_col },
+    ['end'] = { row = p.last, col = p.end_col },
+  }
+end
+
+local function clear_marks(view, p)
+  for _, mark in ipairs(p.marks) do
     api.nvim_buf_del_extmark(view.buf, view.ns, mark)
   end
+end
+
+local function remove(view, id)
+  clear_marks(view, view.placed[id])
   view.placed[id] = nil
+end
+
+local function set_marks(view, p, obj, lines)
+  p.marks = {}
+  for _, mark in ipairs(layout.marks(p.kind, obj, lines, p.width, p.graphic, p.cols)) do
+    p.marks[#p.marks + 1] = api.nvim_buf_set_extmark(view.buf, view.ns, mark.row, mark.col, mark.opts)
+  end
+end
+
+-- Only the suffix can have changed. Reuse the grid if the display needs
+-- new marks, or reveal source if the new layout would hide text.
+local function update_block(view, id, p, line)
+  local obj = { kind = 'block', extent = extent_of(p) }
+  local lines = { [p.last] = line }
+  local kind = layout.classify(obj, lines, p.kind == 'prefix')
+  if not kind then
+    remove(view, id)
+  elseif kind ~= p.kind then
+    clear_marks(view, p)
+    p.kind = kind
+    set_marks(view, p, obj, lines)
+  end
 end
 
 -- The extmarks outside the splice follow the buffer themselves. Discard any
 -- directly touched layout before redraw, without waiting for the service.
-function View:changed(buf, first, last, new_last)
+function View:changed(buf, first, last, new_last, col, line)
   for _, view in pairs(self.windows) do
     if view.buf == buf then
       -- The preview follows the splice. Recheck its anchor after the new
@@ -140,6 +173,10 @@ function View:changed(buf, first, last, new_last)
       for id, p in pairs(view.placed) do
         if p.first >= last then
           p.first, p.last = p.first + new_last - last, p.last + new_last - last
+        elseif p.last == first and col and col >= p.end_col then
+          if p.kind ~= 'inline' then
+            update_block(view, id, p, line)
+          end
         elseif p.last >= first then
           remove(view, id)
         end
@@ -235,7 +272,7 @@ function View:place(v, obj, kind, lines, key, asset, width, cw, ch)
   -- neighboring images just because Rust returned a new object index.
   if
     current
-    and current.graphic == graphic.id
+    and current.graphic == graphic
     and current.key == key
     and current.width == width
     and current.kind == kind
@@ -249,13 +286,8 @@ function View:place(v, obj, kind, lines, key, asset, width, cw, ch)
   if current then
     remove(v, obj.id)
   end
-  local marks = {}
-  for _, mark in ipairs(layout.marks(kind, obj, lines, width, graphic, cols)) do
-    marks[#marks + 1] = api.nvim_buf_set_extmark(v.buf, v.ns, mark.row, mark.col, mark.opts)
-  end
-  v.placed[obj.id] = {
-    marks = marks,
-    graphic = graphic.id,
+  local p = {
+    graphic = graphic,
     key = key,
     asset = asset,
     kind = kind,
@@ -267,6 +299,8 @@ function View:place(v, obj, kind, lines, key, asset, width, cw, ch)
     cols = cols,
     rows = rows,
   }
+  set_marks(v, p, obj, lines)
+  v.placed[obj.id] = p
 end
 
 -- Called in the actual window so foldclosed() observes its local fold state.
@@ -285,10 +319,7 @@ function View:draw(v, doc, active, cw, ch)
     for id, p in pairs(v.placed) do
       -- Untouched placements track line shifts even while the replacement
       -- index is in flight. Moving onto one must still reveal it immediately.
-      local extent = {
-        start = { row = p.first, col = p.start_col },
-        ['end'] = { row = p.last, col = p.end_col },
-      }
+      local extent = extent_of(p)
       if active and (selected and selected(extent) or not selected and contains(extent, cursor[1] - 1, cursor[2])) then
         remove(v, id)
       else

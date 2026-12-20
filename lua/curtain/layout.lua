@@ -13,8 +13,9 @@ local IMAGE_PRIORITY = 230
 ---Prefix and suffix name the text that stays on the source row.
 ---@param object curtain.Object
 ---@param lines table<integer, string> Full lines by zero-based buffer row
+---@param prefix? boolean Known prefix status when only the closing row changed
 ---@return curtain.LayoutKind?
-function M.classify(object, lines)
+function M.classify(object, lines, prefix)
   local first, last = object.extent.start, object.extent['end']
   local single = first.row == last.row
   if object.kind == 'inline' then
@@ -22,7 +23,9 @@ function M.classify(object, lines)
   end
 
   -- Protocol columns are byte offsets, and the end is exclusive.
-  local prefix = lines[first.row]:sub(1, first.col):find('%S')
+  if prefix == nil then
+    prefix = lines[first.row]:sub(1, first.col):find('%S') ~= nil
+  end
   local suffix = lines[last.row]:find('%S', last.col + 1)
   if not prefix and not suffix then
     return 'isolated'
@@ -119,7 +122,13 @@ function M.marks(kind, object, lines, width, graphic, cols)
     for i = 1, carriers do
       local row = first.row + i - 1
       if #lines[row] > 0 then
-        add(row, 0, CONCEAL_PRIORITY, { end_row = row, end_col = #lines[row], conceal = '' })
+        add(row, 0, CONCEAL_PRIORITY, {
+          end_row = row,
+          end_col = #lines[row],
+          -- Keep trailing whitespace concealed as the closing row grows.
+          end_right_gravity = row == last.row,
+          conceal = '',
+        })
       end
       add(row, 0, IMAGE_PRIORITY, {
         virt_text = { { graphic.lines[i], graphic.hl } },

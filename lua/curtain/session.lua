@@ -11,6 +11,7 @@ local View = require('curtain.view')
 ---@field path string
 ---@field root string
 ---@field revision integer
+---@field splice? {row:integer,col:integer,tick:integer}|false Single-line byte edit, or false for a batch
 ---@field generation? integer
 ---@field objects? curtain.Object[]
 ---@field incomplete? curtain.Extent Retained syntax range for the last preview only
@@ -61,6 +62,7 @@ end
 
 ---@param doc curtain.Document
 local function invalidate(doc)
+  doc.splice = nil
   doc.objects, doc.generation, doc.requested, doc.demand = nil, nil, nil, nil
   doc.assets, doc.renders, doc.incomplete = {}, {}, nil
 end
@@ -276,11 +278,29 @@ function Session:attach(buf)
   }
   if
     not api.nvim_buf_attach(buf, false, {
-      on_lines = function(_, _, _, first, last, new_last)
+      -- Byte notifications can be batched or follow on_lines (e.g. undo).
+      -- Only narrow invalidation for one matching, single-line splice.
+      on_bytes = function(_, _, tick, row, col, _, old_rows, _, _, new_rows)
         if self.docs[buf] ~= doc then
           return true
         end
-        self.view:changed(buf, first, last, new_last)
+        if doc.splice == nil and old_rows == 0 and new_rows == 0 then
+          doc.splice = { row = row, col = col, tick = tick }
+        else
+          doc.splice = false
+        end
+      end,
+      on_lines = function(_, _, tick, first, last, new_last)
+        if self.docs[buf] ~= doc then
+          return true
+        end
+        local lines = api.nvim_buf_get_lines(buf, first, new_last, false)
+        local splice = doc.splice
+        local col
+        if splice and splice.tick + 1 == tick and splice.row == first and last == first + 1 and last == new_last then
+          col = splice.col
+        end
+        self.view:changed(buf, first, last, new_last, col, lines[1])
         local base = doc.revision
         doc.revision = base + 1
         invalidate(doc)
@@ -290,7 +310,7 @@ function Session:attach(buf)
           revision = doc.revision,
           first = first,
           last = last,
-          lines = api.nvim_buf_get_lines(buf, first, new_last, false),
+          lines = lines,
         })
       end,
       on_reload = function()

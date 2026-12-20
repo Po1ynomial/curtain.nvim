@@ -92,6 +92,66 @@ local function image_path(win, row)
   end
 end
 
+local function check_suffix(win, split)
+  move(0, 0)
+  local inline, display, prefix = 'α $x$ and $y$', '$ frac(1,2) $', 'Before $ z $'
+  api.nvim_buf_set_lines(0, 0, -1, false, { 'Start', inline, display, prefix, '$ x +', 'y $', '$ frac(1,2) +', 'z $' })
+  vim.cmd('redraw')
+  local function ready(w)
+    return concealed(w, 1) == 2 and image_path(w, 2) and concealed(w, 3) == 1 and image_path(w, 4) and image_path(w, 7)
+  end
+  wait(function()
+    return ready(win) and ready(split)
+  end, 'suffix fixtures')
+
+  local uploads, deletes, previous = sent, removed, revision
+  api.nvim_buf_set_text(0, 1, #inline, 1, #inline, { 'β' })
+  api.nvim_buf_set_text(0, 2, #display, 2, #display, { ' tail' })
+  move(2, #display + 1) -- present while the new index is still in flight
+  local before = marks(win)
+  for _, w in ipairs({ win, split }) do
+    assert(concealed(w, 1) == 2 and concealed(w, 2) == 1 and not image_path(w, 2))
+    for _, mark in ipairs(marks(w)) do
+      if mark[2] == 2 then
+        local m = mark[4]
+        assert(m.virt_lines_above or m.conceal and m.end_col == #display, 'display concealed suffix text')
+      end
+    end
+  end
+  api.nvim_buf_set_text(0, 2, #display + 5, 2, #display + 5, { 's' })
+  move(2, #display + 5)
+  assert(vim.deep_equal(before, marks(win)), 'typing in the suffix recreated marks')
+  wait(function()
+    return revision >= previous + 3
+  end, 'suffix edits')
+  vim.wait(30)
+  assert(vim.deep_equal(before, marks(win)) and sent == uploads and removed == deletes, 'unchanged grid churn')
+
+  -- A multiline display's last row can be hidden (5) or carry image pixels (7).
+  for _, row in ipairs({ 5, 7 }) do
+    api.nvim_buf_set_text(0, row, 3, row, 3, { ' ' })
+    api.nvim_buf_set_text(0, row, 4, row, 4, { '\t' })
+    move(row, 4)
+    assert(image_path(win, row - 1) and image_path(split, row - 1), 'whitespace dropped multiline display')
+    for _, mark in ipairs(marks(win)) do
+      if mark[2] == row and mark[4].conceal then
+        assert(mark[4].end_col == 5, 'trailing tab escaped whole-row concealment')
+      end
+    end
+    api.nvim_buf_set_text(0, row, 3, row, 5, {})
+  end
+  assert(vim.deep_equal(before, marks(win)) and sent == uploads and removed == deletes, 'multiline grid churn')
+  move(0, 0)
+  api.nvim_buf_set_text(0, 5, 3, 5, 3, { '<eq:label>' })
+  assert(not image_path(win, 4), 'multiline display must not hide a label')
+  api.nvim_buf_set_text(0, 2, #display, 2, #display + 6, {})
+  assert(image_path(win, 2), 'deleting the suffix must restore the isolated display immediately')
+  api.nvim_buf_set_text(0, 3, #prefix, 3, #prefix, { ' after' })
+  assert(concealed(win, 3) == 0, 'a display between words must reveal source')
+  api.nvim_buf_set_text(0, 1, #inline - 1, 1, #inline, {})
+  assert(concealed(win, 1) == 1 and concealed(split, 1) == 1, 'only the edited equation must reveal source')
+end
+
 local function check_reuse(win)
   move(0, 0)
   api.nvim_buf_set_lines(0, 0, -1, false, {
@@ -208,6 +268,7 @@ local function run()
   local stable = sent
   vim.wait(80)
   assert(sent == stable, 'redraw loop in a stable viewport')
+  check_suffix(active, w)
   vim.cmd('only')
   check_reuse(active)
   -- Neither delimiter fits in the viewport. Virtual lines still belong to
