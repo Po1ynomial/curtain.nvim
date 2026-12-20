@@ -5,13 +5,20 @@ local api = vim.api
 local Client = require('curtain.client')
 local View = require('curtain.view')
 
+---@class curtain.Splice
+---@field tick integer
+---@field row integer
+---@field col integer
+---@field old_end integer Exclusive byte column before the edit
+---@field new_end integer Exclusive byte column after the edit
+
 ---@class curtain.Document
 ---@field id integer
 ---@field buf integer
 ---@field path string
 ---@field root string
 ---@field revision integer
----@field splice? {row:integer,col:integer,tick:integer}|false Single-line byte edit, or false for a batch
+---@field splice? curtain.Splice|false Single-line byte edit, or false for a batch
 ---@field generation? integer
 ---@field objects? curtain.Object[]
 ---@field incomplete? curtain.Extent Retained syntax range for the last preview only
@@ -280,12 +287,12 @@ function Session:attach(buf)
     not api.nvim_buf_attach(buf, false, {
       -- Byte notifications can be batched or follow on_lines (e.g. undo).
       -- Only narrow invalidation for one matching, single-line splice.
-      on_bytes = function(_, _, tick, row, col, _, old_rows, _, _, new_rows)
+      on_bytes = function(_, _, tick, row, col, _, old_rows, old_cols, _, new_rows, new_cols)
         if self.docs[buf] ~= doc then
           return true
         end
         if doc.splice == nil and old_rows == 0 and new_rows == 0 then
-          doc.splice = { row = row, col = col, tick = tick }
+          doc.splice = { row = row, col = col, tick = tick, old_end = col + old_cols, new_end = col + new_cols }
         else
           doc.splice = false
         end
@@ -296,11 +303,10 @@ function Session:attach(buf)
         end
         local lines = api.nvim_buf_get_lines(buf, first, new_last, false)
         local splice = doc.splice
-        local col
-        if splice and splice.tick + 1 == tick and splice.row == first and last == first + 1 and last == new_last then
-          col = splice.col
+        if not splice or splice.tick + 1 ~= tick or splice.row ~= first or last ~= first + 1 or last ~= new_last then
+          splice = nil
         end
-        self.view:changed(buf, first, last, new_last, col, lines[1])
+        self.view:changed(buf, first, last, new_last, splice)
         local base = doc.revision
         doc.revision = base + 1
         invalidate(doc)

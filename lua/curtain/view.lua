@@ -34,11 +34,10 @@ local selection = require('curtain.selection')
 ---@field graphic curtain.Grid
 ---@field key string
 ---@field asset curtain.Asset
----@field first integer
----@field last integer
----@field start_col integer
----@field end_col integer
----@field kind curtain.LayoutKind
+---@field extent curtain.Extent Private copy that follows splices before the next index
+---@field kind 'inline'|'block'
+---@field reserve_first? boolean
+---@field reserve_last? boolean
 ---@field width integer
 ---@field cols integer
 ---@field rows integer
@@ -120,11 +119,19 @@ function View:reset()
   self.graphics:reset()
 end
 
-local function extent_of(p)
-  return {
-    start = { row = p.first, col = p.start_col },
-    ['end'] = { row = p.last, col = p.end_col },
-  }
+local function cursor_in(win)
+  local pos = api.nvim_win_get_cursor(win)
+  return { row = pos[1] - 1, col = pos[2] }
+end
+
+local function plan_for(buf, kind, extent, cursor)
+  if kind == 'inline' then
+    return layout.plan(kind, extent)
+  end
+  local first, last = extent.start.row, extent['end'].row
+  local opening = api.nvim_buf_get_lines(buf, first, first + 1, true)[1]
+  local closing = first == last and opening or api.nvim_buf_get_lines(buf, last, last + 1, true)[1]
+  return layout.plan(kind, extent, opening, closing, cursor)
 end
 
 local function clear_marks(view, p)
@@ -138,46 +145,74 @@ local function remove(view, id)
   view.placed[id] = nil
 end
 
-local function set_marks(view, p, obj, lines)
+-- Source edits and cursor motion can both change which rows are reserved.
+-- Otherwise Neovim already moved the marks with the source.
+local function reconcile(view, p, plan, force)
+  if p.marks then
+    if not force and p.reserve_first == plan.reserve_first and p.reserve_last == plan.reserve_last then
+      return
+    end
+    clear_marks(view, p)
+  end
+  p.reserve_first, p.reserve_last = plan.reserve_first, plan.reserve_last
   p.marks = {}
-  for _, mark in ipairs(layout.marks(p.kind, obj, lines, p.width, p.graphic, p.cols)) do
+  for _, mark in ipairs(layout.marks(plan, p.width, p.graphic, p.cols)) do
     p.marks[#p.marks + 1] = api.nvim_buf_set_extmark(view.buf, view.ns, mark.row, mark.col, mark.opts)
   end
 end
 
--- Only the suffix can have changed. Reuse the grid if the display needs
--- new marks, or reveal source if the new layout would hide text.
-local function update_block(view, id, p, line)
-  local obj = { kind = 'block', extent = extent_of(p) }
-  local lines = { [p.last] = line }
-  local kind = layout.classify(obj, lines, p.kind == 'prefix')
-  if not kind then
-    remove(view, id)
-  elseif kind ~= p.kind then
-    clear_marks(view, p)
-    p.kind = kind
-    set_marks(view, p, obj, lines)
+-- While the index is in flight, use the tracked extent and current buffer.
+local function refresh(view, id, p, cursor, splice)
+  if p.kind == 'inline' then
+    return true
   end
+  local plan = plan_for(view.buf, p.kind, p.extent, cursor)
+  if not plan then
+    remove(view, id)
+    return false
+  end
+  -- Right gravity tracks inserted lines above the block, but it also
+  -- moves a column-zero anchor past newly inserted indentation.
+  local moved_anchor = splice and splice.col == 0 and not p.reserve_first
+  reconcile(view, p, plan, moved_anchor)
+  return true
+end
+
+-- A single-line splice outside the delimiters preserves the equation.
+-- Its end column moves with the opener only when they share a row.
+local function track_splice(extent, splice)
+  local a, b = extent.start, extent['end']
+  if splice.row == a.row and splice.old_end <= a.col then
+    local delta = splice.new_end - splice.old_end
+    a.col = a.col + delta
+    if a.row == b.row then
+      b.col = b.col + delta
+    end
+    return true
+  end
+  return splice.row == b.row and splice.col >= b.col
 end
 
 -- The extmarks outside the splice follow the buffer themselves. Discard any
 -- directly touched layout before redraw, without waiting for the service.
-function View:changed(buf, first, last, new_last, col, line)
+---@param splice? curtain.Splice
+function View:changed(buf, first, last, new_last, splice)
+  local active = api.nvim_get_current_win()
   for _, view in pairs(self.windows) do
     if view.buf == buf then
+      local cursor = view.win == active and cursor_in(active) or nil
       -- The preview follows the splice. Recheck its anchor after the new
       -- index arrives, without blanking the last good image in between.
       if view.preview and first <= view.preview.row and (last ~= new_last or first < view.preview.row) then
         view.preview.row = -1
       end
       for id, p in pairs(view.placed) do
-        if p.first >= last then
-          p.first, p.last = p.first + new_last - last, p.last + new_last - last
-        elseif p.last == first and col and col >= p.end_col then
-          if p.kind ~= 'inline' then
-            update_block(view, id, p, line)
-          end
-        elseif p.last >= first then
+        local a, b = p.extent.start, p.extent['end']
+        if a.row >= last then
+          a.row, b.row = a.row + new_last - last, b.row + new_last - last
+        elseif splice and track_splice(p.extent, splice) then
+          refresh(view, id, p, cursor, splice)
+        elseif b.row >= first then
           remove(view, id)
         end
       end
@@ -185,7 +220,8 @@ function View:changed(buf, first, last, new_last, col, line)
   end
 end
 
-local function contains(extent, row, col)
+local function contains(extent, cursor)
+  local row, col = cursor.row, cursor.col
   local a, b = extent.start, extent['end']
   return (row > a.row or row == a.row and col >= a.col) and (row < b.row or row == b.row and col < b.col)
 end
@@ -202,14 +238,6 @@ local function first_visible(objects, row)
     end
   end
   return lo
-end
-
-local function source(buf, first, last)
-  local lines = {}
-  for i, line in ipairs(api.nvim_buf_get_lines(buf, first, last + 1, true)) do
-    lines[first + i - 1] = line
-  end
-  return lines
 end
 
 local function folded(first, last)
@@ -259,12 +287,11 @@ end
 
 ---@param v curtain.Window
 ---@param obj curtain.Object
----@param kind curtain.LayoutKind
----@param lines table<integer,string>
+---@param plan curtain.Layout
 ---@param key string
 ---@param asset curtain.Asset
-function View:place(v, obj, kind, lines, key, asset, width, cw, ch)
-  local cols, rows = layout.fit(kind, asset, width, cw, ch, kitty.limit)
+function View:place(v, obj, plan, key, asset, width, cw, ch)
+  local cols, rows = layout.fit(obj.kind, asset, width, cw, ch, kitty.limit)
   local graphic = self.graphics:use(asset.path, cols, rows)
   local a, b = obj.extent.start, obj.extent['end']
   local current = v.placed[obj.id]
@@ -275,12 +302,13 @@ function View:place(v, obj, kind, lines, key, asset, width, cw, ch)
     and current.graphic == graphic
     and current.key == key
     and current.width == width
-    and current.kind == kind
-    and current.first == a.row
-    and current.last == b.row
-    and current.start_col == a.col
-    and current.end_col == b.col
+    and current.kind == obj.kind
+    and current.extent.start.row == a.row
+    and current.extent['end'].row == b.row
+    and current.extent.start.col == a.col
+    and current.extent['end'].col == b.col
   then
+    reconcile(v, current, plan)
     return
   end
   if current then
@@ -290,16 +318,13 @@ function View:place(v, obj, kind, lines, key, asset, width, cw, ch)
     graphic = graphic,
     key = key,
     asset = asset,
-    kind = kind,
-    first = a.row,
-    last = b.row,
-    start_col = a.col,
-    end_col = b.col,
+    kind = obj.kind,
+    extent = { start = { row = a.row, col = a.col }, ['end'] = { row = b.row, col = b.col } },
     width = width,
     cols = cols,
     rows = rows,
   }
-  set_marks(v, p, obj, lines)
+  reconcile(v, p, plan)
   v.placed[obj.id] = p
 end
 
@@ -308,7 +333,7 @@ end
 ---@param doc curtain.Document
 function View:draw(v, doc, active, cw, ch)
   local selected = active and selection.current()
-  local cursor = api.nvim_win_get_cursor(v.win)
+  local cursor = active and cursor_in(v.win) or nil
   if not doc.objects then
     if v.preview and active and not selected then
       local p = v.preview
@@ -319,10 +344,9 @@ function View:draw(v, doc, active, cw, ch)
     for id, p in pairs(v.placed) do
       -- Untouched placements track line shifts even while the replacement
       -- index is in flight. Moving onto one must still reveal it immediately.
-      local extent = extent_of(p)
-      if active and (selected and selected(extent) or not selected and contains(extent, cursor[1] - 1, cursor[2])) then
+      if cursor and (selected and selected(p.extent) or not selected and contains(p.extent, cursor)) then
         remove(v, id)
-      else
+      elseif refresh(v, id, p, cursor) then
         self.graphics:use(p.asset.path, p.cols, p.rows)
       end
     end
@@ -334,7 +358,7 @@ function View:draw(v, doc, active, cw, ch)
   local pt = math.min(4094, math.max(1, math.floor(width * self.size * cw / ch + 0.5)))
   local keep = {}
   local target, full
-  if active and not selected and doc.incomplete and contains(doc.incomplete, cursor[1] - 1, cursor[2]) then
+  if cursor and not selected and doc.incomplete and contains(doc.incomplete, cursor) then
     if not folded(doc.incomplete.start.row, doc.incomplete['end'].row) then
       target, full = doc.incomplete, doc.last.asset
     end
@@ -346,11 +370,10 @@ function View:draw(v, doc, active, cw, ch)
       break
     end
     if not folded(a.row, b.row) then
-      local inside = active and not selected and contains(obj.extent, cursor[1] - 1, cursor[2])
-      local lines = obj.kind == 'inline' and {} or source(v.buf, a.row, b.row)
-      local kind = layout.classify(obj, lines)
+      local inside = cursor ~= nil and not selected and contains(obj.extent, cursor)
+      local plan = not inside and plan_for(v.buf, obj.kind, obj.extent, cursor)
       -- Preview also works where the surrounding text precludes concealment.
-      local key = (inside or kind) and want(doc, obj, pt, self.size, cell, inside)
+      local key = (inside or plan) and want(doc, obj, pt, self.size, cell, inside)
       if inside then
         -- Even if an inactive split already shows the same one-row crop,
         -- a new full image must redraw the preview.
@@ -364,7 +387,7 @@ function View:draw(v, doc, active, cw, ch)
         elseif doc.last and doc.last.id == obj.id then
           full = doc.last.asset
         end
-      elseif kind and not (selected and selected(obj.extent)) then
+      elseif plan and not (selected and selected(obj.extent)) then
         local current = v.placed[obj.id]
         local asset = doc.assets[key]
         if asset then
@@ -376,7 +399,7 @@ function View:draw(v, doc, active, cw, ch)
           asset = current.asset
         end
         if asset then
-          self:place(v, obj, kind, lines, key, asset, width, cw, ch)
+          self:place(v, obj, plan, key, asset, width, cw, ch)
           keep[obj.id] = true
         end
         -- A fresh generation often returns the same PNG for every

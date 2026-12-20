@@ -41,7 +41,7 @@ function M.show(v, graphics, extent, asset, info, cw, ch)
   -- Keep the current side while it fits. Moving above the first visible
   -- buffer line would put the virtual lines outside the viewport.
   local prev = v.preview
-  local cols, rows = layout.fit('isolated', asset, width, cw, ch, kitty.limit)
+  local cols, rows = layout.fit('block', asset, width, cw, ch, kitty.limit)
   local above = not prev or prev.above
   if a.row + 1 <= info.topline or (before < rows and after > before) then
     above = false

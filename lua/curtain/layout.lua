@@ -1,6 +1,16 @@
 local M = {}
 
----@alias curtain.LayoutKind 'inline'|'isolated'|'prefix'|'suffix'
+---The concealment range may absorb whitespace outside the equation extent.
+---@class curtain.Layout
+---@field first integer
+---@field last integer
+---@field start_col integer
+---@field end_col integer
+---@field owns_last? boolean
+---@field reserve_first? boolean
+---@field reserve_last? boolean
+---@field top? integer First fully owned row (blocks only)
+---@field bottom? integer Exclusive end of fully owned rows (blocks only)
 
 ---@class curtain.LayoutMark
 ---@field row integer
@@ -10,30 +20,48 @@ local M = {}
 local CONCEAL_PRIORITY = 225
 local IMAGE_PRIORITY = 230
 
----Prefix and suffix name the text that stays on the source row.
----@param object curtain.Object
----@param lines table<integer, string> Full lines by zero-based buffer row
----@param prefix? boolean Known prefix status when only the closing row changed
----@return curtain.LayoutKind?
-function M.classify(object, lines, prefix)
-  local first, last = object.extent.start, object.extent['end']
-  local single = first.row == last.row
-  if object.kind == 'inline' then
-    return single and 'inline' or nil
+---@param kind 'inline'|'block'
+---@param extent curtain.Extent
+---@param opening? string
+---@param closing? string
+---@param cursor? curtain.Position Active window only
+---@return curtain.Layout?
+function M.plan(kind, extent, opening, closing, cursor)
+  local first, last = extent.start, extent['end']
+  if kind == 'inline' then
+    if first.row ~= last.row then
+      return nil
+    end
+    return { first = first.row, last = last.row, start_col = first.col, end_col = last.col }
   end
 
-  -- Protocol columns are byte offsets, and the end is exclusive.
-  if prefix == nil then
-    prefix = lines[first.row]:sub(1, first.col):find('%S') ~= nil
-  end
-  local suffix = lines[last.row]:find('%S', last.col + 1)
-  if not prefix and not suffix then
-    return 'isolated'
-  end
-  if not single or (prefix and suffix) then
+  -- Preserve exterior text and the active cursor, including the insertion
+  -- point just past the closing dollar. The equation extent never changes.
+  assert(opening and closing)
+  local prefix = opening:sub(1, first.col):find('%S') ~= nil
+  local suffix = closing:find('%S', last.col + 1) ~= nil
+  local reserve_first = prefix or (cursor ~= nil and cursor.row == first.row and cursor.col < first.col)
+  local reserve_last = suffix or (cursor ~= nil and cursor.row == last.row and cursor.col >= last.col)
+  local top = first.row + (reserve_first and 1 or 0)
+  local bottom = last.row + (reserve_last and 0 or 1)
+  -- An empty interval fits a virtual image. A negative one would require
+  -- the same source row to appear both above and below the display.
+  if top > bottom then
     return nil
   end
-  return prefix and 'prefix' or 'suffix'
+  local owns_first = top < bottom and not reserve_first
+  local owns_last = top < bottom and not reserve_last
+  return {
+    first = first.row,
+    last = last.row,
+    reserve_first = reserve_first,
+    reserve_last = reserve_last,
+    top = top,
+    bottom = bottom,
+    start_col = owns_first and 0 or first.col,
+    end_col = owns_last and #closing or last.col,
+    owns_last = owns_last,
+  }
 end
 
 ---@param n number
@@ -42,7 +70,7 @@ local function cells(n)
   return math.max(1, math.floor(n + 0.5))
 end
 
----@param kind curtain.LayoutKind
+---@param kind 'inline'|'block'
 ---@param asset curtain.Asset
 ---@param width integer Available text columns
 ---@param cell_w number Cell width in pixels
@@ -87,15 +115,13 @@ function M.virtual(graphic, padding, above, skip)
   }
 end
 
----@param kind curtain.LayoutKind?
----@param object curtain.Object
----@param lines table<integer, string> Full lines by zero-based buffer row
+---@param plan curtain.Layout?
 ---@param width integer Available text columns
 ---@param graphic curtain.Grid
 ---@param cols integer Grid columns, not the byte length of a Kitty row
 ---@return curtain.LayoutMark[]
-function M.marks(kind, object, lines, width, graphic, cols)
-  if not kind or kind ~= M.classify(object, lines) or #graphic.lines == 0 then
+function M.marks(plan, width, graphic, cols)
+  if not plan or #graphic.lines == 0 then
     return {}
   end
 
@@ -111,51 +137,39 @@ function M.marks(kind, object, lines, width, graphic, cols)
     marks[#marks + 1] = { row = row, col = col, opts = opts }
   end
 
-  local first, last = object.extent.start, object.extent['end']
-  local padding = math.max(0, math.floor((width - cols) / 2))
-  local carriers = 0
-  if kind == 'isolated' then
-    -- With conceal-aware wrapping, each fully concealed row carries one
-    -- image row. Include indentation to avoid wraps, and count empty rows
-    -- even though the protocol omits them from fragments.
-    carriers = math.min(last.row - first.row + 1, #graphic.lines)
-    for i = 1, carriers do
-      local row = first.row + i - 1
-      if #lines[row] > 0 then
-        add(row, 0, CONCEAL_PRIORITY, {
-          end_row = row,
-          end_col = #lines[row],
-          -- Keep trailing whitespace concealed as the closing row grows.
-          end_right_gravity = row == last.row,
-          conceal = '',
-        })
-      end
-      add(row, 0, IMAGE_PRIORITY, {
-        virt_text = { { graphic.lines[i], graphic.hl } },
-        virt_text_pos = 'overlay',
-        virt_text_win_col = padding,
-      })
-    end
-    if first.row + carriers <= last.row then
-      -- Unlike a byte range, conceal_lines includes its end row.
-      add(first.row + carriers, 0, CONCEAL_PRIORITY, { end_row = last.row, conceal_lines = '' })
-    end
-  else
-    -- Inline and boundary objects own only the exact single-line extent.
-    add(first.row, first.col, CONCEAL_PRIORITY, { end_row = last.row, end_col = last.col, conceal = '' })
-    if kind == 'inline' then
-      add(first.row, first.col, IMAGE_PRIORITY, {
-        virt_text = { { graphic.lines[1], graphic.hl } },
-        virt_text_pos = 'inline',
-      })
-      return marks
-    end
+  add(plan.first, plan.start_col, CONCEAL_PRIORITY, {
+    end_row = plan.last,
+    end_col = plan.end_col,
+    end_right_gravity = plan.owns_last,
+    conceal = '',
+  })
+
+  local top, bottom = plan.top, plan.bottom
+  if not top or not bottom then
+    add(plan.first, plan.start_col, IMAGE_PRIORITY, {
+      virt_text = { { graphic.lines[1], graphic.hl } },
+      virt_text_pos = 'inline',
+    })
+    return marks
   end
 
-  -- Boundary images have no carriers: put the entire image before a
-  -- suffix or after a prefix. Isolated images need only the overflow.
-  if carriers < #graphic.lines then
-    add(last.row, 0, IMAGE_PRIORITY, M.virtual(graphic, padding, kind == 'suffix', carriers))
+  local padding = math.max(0, math.floor((width - cols) / 2))
+  local carriers = math.min(bottom - top, #graphic.lines)
+  for i = 1, carriers do
+    add(top + i - 1, 0, IMAGE_PRIORITY, {
+      virt_text = { { graphic.lines[i], graphic.hl } },
+      virt_text_pos = 'overlay',
+      virt_text_win_col = padding,
+    })
+  end
+  if top + carriers < bottom then
+    -- Unlike a byte range, conceal_lines includes its end row.
+    add(top + carriers, 0, CONCEAL_PRIORITY, { end_row = bottom - 1, conceal_lines = '' })
+  elseif carriers < #graphic.lines then
+    -- Keep the continuation on the final carrier. A preview above the
+    -- following row must not interrupt the image.
+    local anchor = carriers > 0 and top + carriers - 1 or plan.last
+    add(anchor, 0, IMAGE_PRIORITY, M.virtual(graphic, padding, carriers == 0 and plan.reserve_last, carriers))
   end
   return marks
 end

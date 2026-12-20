@@ -37,7 +37,9 @@ end
 local receive, revision = Session.receive, 0
 function Session:receive(event)
   receive(self, event)
-  if event.event == 'objects' then
+  -- Older indexes can still arrive after several synchronous edits.
+  local doc = self.by_id[event.doc]
+  if event.event == 'objects' and doc and event.revision == doc.revision then
     revision = event.revision
   end
 end
@@ -92,64 +94,142 @@ local function image_path(win, row)
   end
 end
 
-local function check_suffix(win, split)
-  move(0, 0)
-  local inline, display, prefix = 'α $x$ and $y$', '$ frac(1,2) $', 'Before $ z $'
-  api.nvim_buf_set_lines(0, 0, -1, false, { 'Start', inline, display, prefix, '$ x +', 'y $', '$ frac(1,2) +', 'z $' })
-  vim.cmd('redraw')
-  local function ready(w)
-    return concealed(w, 1) == 2 and image_path(w, 2) and concealed(w, 3) == 1 and image_path(w, 4) and image_path(w, 7)
+-- Read the actual window, compressing each Kitty image row to [1], [2], ...
+-- by its first placeholder. The checks don't depend on which rows are virtual.
+local codes = require('curtain.codes')
+local image_rows = {}
+for i, mark in ipairs(codes.diacritics) do
+  image_rows[codes.placeholder .. mark .. codes.diacritics[1]] = '[' .. i .. ']'
+end
+local function screen(win)
+  vim.cmd.redraw()
+  local pos = api.nvim_win_get_position(win)
+  local rows = {}
+  for row = 1, api.nvim_win_text_height(win, {}).all do
+    local cells = {}
+    for col = 1, api.nvim_win_get_width(win) do
+      local cell = vim.fn.screenstring(pos[1] + row, pos[2] + col)
+      if vim.startswith(cell, codes.placeholder) then
+        cell = image_rows[cell]
+      end
+      cells[#cells + 1] = cell
+    end
+    rows[row] = vim.trim(table.concat(cells))
   end
-  wait(function()
-    return ready(win) and ready(split)
-  end, 'suffix fixtures')
+  return table.concat(rows, '|')
+end
 
+local function expect(win, expected)
+  local actual = screen(win)
+  assert(actual == expected, ('expected %s, got %s'):format(expected, actual))
+end
+
+local function check_boundaries(win, split)
+  vim.cmd('wincmd =')
+  local function fixture(source, expected)
+    move(0, 0)
+    api.nvim_buf_set_lines(0, 0, -1, false, source)
+    wait(function()
+      return screen(win) == expected and screen(split) == expected
+    end, 'boundary fixture: ' .. expected)
+  end
+  local function both(expected)
+    expect(win, expected)
+    expect(split, expected)
+  end
+
+  local inline, display, prefix = 'α $x$ and $y$', '$ frac(1,2) $', 'Before $ z $'
+  fixture({ 'Start', inline, display, prefix }, 'Start|α [1] and [1]|[1]|[2]|[3]|Before|[1]')
   local uploads, deletes, previous = sent, removed, revision
   api.nvim_buf_set_text(0, 1, #inline, 1, #inline, { 'β' })
   api.nvim_buf_set_text(0, 2, #display, 2, #display, { ' tail' })
-  move(2, #display + 1) -- present while the new index is still in flight
-  local before = marks(win)
-  for _, w in ipairs({ win, split }) do
-    assert(concealed(w, 1) == 2 and concealed(w, 2) == 1 and not image_path(w, 2))
-    for _, mark in ipairs(marks(w)) do
-      if mark[2] == 2 then
-        local m = mark[4]
-        assert(m.virt_lines_above or m.conceal and m.end_col == #display, 'display concealed suffix text')
-      end
-    end
-  end
+  move(2, #display + 1)
+  both('Start|α [1] and [1]β|[1]|[2]|[3]|tail|Before|[1]')
   api.nvim_buf_set_text(0, 2, #display + 5, 2, #display + 5, { 's' })
   move(2, #display + 5)
-  assert(vim.deep_equal(before, marks(win)), 'typing in the suffix recreated marks')
+  both('Start|α [1] and [1]β|[1]|[2]|[3]|tails|Before|[1]')
   wait(function()
-    return revision >= previous + 3
+    return revision > previous
   end, 'suffix edits')
-  vim.wait(30)
-  assert(vim.deep_equal(before, marks(win)) and sent == uploads and removed == deletes, 'unchanged grid churn')
-
-  -- A multiline display's last row can be hidden (5) or carry image pixels (7).
-  for _, row in ipairs({ 5, 7 }) do
-    api.nvim_buf_set_text(0, row, 3, row, 3, { ' ' })
-    api.nvim_buf_set_text(0, row, 4, row, 4, { '\t' })
-    move(row, 4)
-    assert(image_path(win, row - 1) and image_path(split, row - 1), 'whitespace dropped multiline display')
-    for _, mark in ipairs(marks(win)) do
-      if mark[2] == row and mark[4].conceal then
-        assert(mark[4].end_col == 5, 'trailing tab escaped whole-row concealment')
-      end
-    end
-    api.nvim_buf_set_text(0, row, 3, row, 5, {})
-  end
-  assert(vim.deep_equal(before, marks(win)) and sent == uploads and removed == deletes, 'multiline grid churn')
   move(0, 0)
-  api.nvim_buf_set_text(0, 5, 3, 5, 3, { '<eq:label>' })
-  assert(not image_path(win, 4), 'multiline display must not hide a label')
   api.nvim_buf_set_text(0, 2, #display, 2, #display + 6, {})
-  assert(image_path(win, 2), 'deleting the suffix must restore the isolated display immediately')
+  api.nvim_buf_set_text(0, 1, 0, 1, #'α', { 'βγ' })
+  both('Start|βγ [1] and [1]β|[1]|[2]|[3]|Before|[1]')
+  assert(sent == uploads and removed == deletes, 'exterior edits churned grids')
+
+  -- The shifted closing delimiter is past the old extent. Enter it before
+  -- a new index can arrive.
+  move(1, #'βγ $x$ and $y')
+  expect(win, 'Start|βγ [1] and $y$β|[1]|[2]|[3]|Before|[1]')
+  move(0, 0)
   api.nvim_buf_set_text(0, 3, #prefix, 3, #prefix, { ' after' })
-  assert(concealed(win, 3) == 0, 'a display between words must reveal source')
-  api.nvim_buf_set_text(0, 1, #inline - 1, 1, #inline, {})
-  assert(concealed(win, 1) == 1 and concealed(split, 1) == 1, 'only the edited equation must reveal source')
+  api.nvim_buf_set_text(0, 1, #'βγ', 1, #'βγ $', {})
+  expect(split, 'Start|βγx$ and [1]β|[1]|[2]|[3]|Before $ z $ after')
+
+  local plain = 'Start|[1]|Before|[1]|[2]|[3]|End'
+  fixture({ 'Start', '$ x +', 'y $', 'Before $', 'frac(1,2) +', 'z $', 'End' }, plain)
+  uploads, deletes = sent, removed
+  for _, row in ipairs({ 2, 5 }) do
+    local label = ' <eq:label>'
+    local function labeled(text)
+      return row == 2 and 'Start|[1]|' .. text .. '|Before|[1]|[2]|[3]|End'
+        or 'Start|[1]|Before|[1]|[2]|[3]|' .. text .. '|End'
+    end
+    previous = revision
+    api.nvim_buf_set_text(0, row, 3, row, 3, { label })
+    both(labeled('<eq:label>'))
+    move(row, 5)
+    local close = 3 + #label - 1
+    api.nvim_buf_set_text(0, row, close, row, close, { 's' })
+    both(labeled('<eq:labels>'))
+    wait(function()
+      return revision > previous
+    end, 'multiline label edits')
+    move(0, 0)
+    both(labeled('<eq:labels>'))
+    api.nvim_buf_set_text(0, row, 3, row, close + 2, {})
+    both(plain)
+  end
+  api.nvim_buf_set_text(0, 1, 0, 1, 0, { '  ' })
+  both(plain)
+  move(1, 0)
+  expect(win, 'Start||[1]|Before|[1]|[2]|[3]|End')
+  expect(split, plain)
+  move(0, 0)
+  api.nvim_buf_set_text(0, 1, 0, 1, 2, { 'See ' })
+  both('Start|See|[1]|Before|[1]|[2]|[3]|End')
+  api.nvim_buf_set_text(0, 1, 4, 1, 4, { 'α ' })
+  both('Start|See α|[1]|Before|[1]|[2]|[3]|End')
+  api.nvim_buf_set_text(0, 1, 0, 1, #'See α ', {})
+  both(plain)
+  assert(sent == uploads and removed == deletes, 'prefix or label edits churned grids')
+
+  fixture({ 'Start', 'Before $', '  x', '  + y', '$', 'Following paragraph' }, 'Start|Before|[1]|Following paragraph')
+  move(4, 0)
+  local snapshots = {}
+  vim.keymap.set('i', '<F5>', function()
+    -- feedkeys batches cursor events; present each insertion point explicitly.
+    api.nvim_exec_autocmds('CursorMovedI', {})
+    local text = screen(win)
+    local pos = api.nvim_win_get_cursor(win)
+    local cursor = vim.fn.screenpos(win, pos[1], pos[2] + 1)
+    local following = vim.fn.screenpos(win, 6, 1)
+    snapshots[#snapshots + 1] = { active = text, cursor = cursor.row, following = following.row, other = screen(split) }
+  end, { buffer = true })
+  local keys = 'A<F5>  <F5><lt>eq:label><F5><Esc>'
+  api.nvim_feedkeys(api.nvim_replace_termcodes(keys, true, true, true), 'xt', false)
+  vim.keymap.del('i', '<F5>', { buffer = true })
+  assert(#snapshots == 3)
+  for i, s in ipairs(snapshots) do
+    local label = i == 3 and '<eq:label>' or ''
+    assert(s.active == 'Start|Before|[1]|' .. label .. '|Following paragraph', s.active)
+    assert(s.cursor > 0 and s.cursor + 1 == s.following, 'insertion cursor on following paragraph')
+    assert(s.other == 'Start|Before|[1]|' .. (i == 3 and '<eq:label>|' or '') .. 'Following paragraph', s.other)
+  end
+
+  fixture({ 'Start', 'Before $', '  frac(1,2)', '$ after $b$', 'End' }, 'Start|Before|[1]|[2]|[3]|after [1]|End')
+  move(3, #'$ after $')
+  expect(win, 'Start|Before|[1]|[2]|[3]|[1]|after $b$|End')
 end
 
 local function check_reuse(win)
@@ -268,7 +348,7 @@ local function run()
   local stable = sent
   vim.wait(80)
   assert(sent == stable, 'redraw loop in a stable viewport')
-  check_suffix(active, w)
+  check_boundaries(active, w)
   vim.cmd('only')
   check_reuse(active)
   -- Neither delimiter fits in the viewport. Virtual lines still belong to
