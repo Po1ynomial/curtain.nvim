@@ -188,7 +188,7 @@ function Session:start()
     self:disconnect()
     if self.retried then
       self.failed = true
-      warn(message .. ' (use :CurtainRerender to retry)')
+      warn(message .. " (use :lua require('curtain').rerender() to retry)")
     elseif next(self.docs) then
       self.retried = true
       self:start()

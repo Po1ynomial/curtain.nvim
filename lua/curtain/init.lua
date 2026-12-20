@@ -49,16 +49,6 @@ function M.disable(buf)
   end
 end
 
----@param buf? integer
-function M.toggle(buf)
-  buf = current(buf)
-  if session and session.docs[buf] then
-    M.disable(buf)
-  else
-    M.enable(buf)
-  end
-end
-
 function M.rerender()
   if session then
     session:refresh(false)
@@ -174,11 +164,6 @@ function M.setup(opts)
       return false
     end,
   })
-  for _, name in ipairs({ 'Enable', 'Disable', 'Toggle', 'Rerender' }) do
-    api.nvim_create_user_command('Curtain' .. name, function()
-      M[name:lower()]()
-    end, { force = true })
-  end
   sync_all()
 end
 
