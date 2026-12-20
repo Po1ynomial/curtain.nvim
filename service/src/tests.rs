@@ -1,9 +1,29 @@
-use curtain_service::{Canvas, Cell, Equation, Origin, Snapshot, world::Project};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+
+use crate::world::{Environment, Project, file_id};
+use crate::{Canvas, Cell, Equation, Origin, Snapshot};
 use typst::foundations::NativeElement;
 use typst::introspection::Introspector;
 use typst::layout::{Frame, FrameItem};
 use typst::math::EquationElem;
+use typst::syntax::Source;
 use typst_layout::PagedDocument;
+
+const ROOT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+static ENV: LazyLock<Environment> =
+    LazyLock::new(|| Environment::new(Default::default(), false, [0; 3]));
+
+fn revision(main: Source, overlays: HashMap<PathBuf, Source>) -> Project {
+    Project::new(main, ROOT.into(), overlays, &ENV)
+}
+
+pub(super) fn project(text: &str) -> Project {
+    let root = Path::new(ROOT);
+    let id = file_id(root, &root.join("equations.typ")).unwrap();
+    revision(Source::new(id, text.into()), HashMap::new())
+}
 
 fn text(frame: &Frame) -> String {
     let mut result = String::new();
@@ -22,19 +42,14 @@ fn layout(snapshot: &Snapshot, index: usize) -> Equation {
 }
 
 fn fixture() -> Project {
-    let mut project = Project::from_text(include_str!("../fixtures/probe.typ"));
-    project.insert(
-        "/lib/notation.typ",
-        include_str!("../fixtures/notation.typ"),
-    );
-    project
+    project(include_str!("../tests/fixtures/equations.typ"))
 }
 
 #[test]
 fn frame_annotations_do_not_change_the_document() {
     for project in [
         fixture(),
-        Project::from_text(
+        project(
             "#set page(width: 130pt, height: 120pt, margin: 8pt)\n#let s = [An $x$ next to $y$ with other text.]\n#s #s #s #s #s #s #s #s",
         ),
     ] {
@@ -92,14 +107,15 @@ fn numbered_equations_keep_real_counter_and_inherited_styles() {
 
 #[test]
 fn same_source_stays_available_on_memo_hits_and_after_counter_edits() {
-    let mut project =
-        Project::from_text("#set math.equation(numbering: \"(1)\")\n$ x $\n#pagebreak()\n$ y $");
+    let project = project("#set math.equation(numbering: \"(1)\")\n$ x $\n#pagebreak()\n$ y $");
     for _ in 0..4 {
         let snapshot = Snapshot::compile(&project);
         assert!(text(&layout(&snapshot, 1).frame).contains("(2)"));
     }
     let pos = project.source_file().text().find("$ x").unwrap();
-    project.edit(pos..pos, "$ a $\n");
+    let mut main = project.source_file().clone();
+    main.edit(pos..pos, "$ a $\n");
+    let project = revision(main, HashMap::new());
     for _ in 0..3 {
         let snapshot = Snapshot::compile(&project);
         assert!(text(&layout(&snapshot, 2).frame).contains("(3)"));
@@ -108,16 +124,25 @@ fn same_source_stays_available_on_memo_hits_and_after_counter_edits() {
 
 #[test]
 fn dependency_edit_changes_pixels_without_changing_source() {
-    let mut project = fixture();
-    let original = layout(&Snapshot::compile(&project), 0).rasterize();
-    project.insert("/lib/notation.typ", "#let velocity = $sqrt(12345)$");
-    let updated = layout(&Snapshot::compile(&project), 0).rasterize();
-    assert!(updated.width() > original.width());
+    let project = fixture();
+    let path = Path::new(ROOT).join("notation.typ");
+    let original = Snapshot::compile(&project);
+    assert!(original.dependencies().contains(&path));
+
+    // Override the real import with an unsaved buffer in the next revision.
+    let id = file_id(Path::new(ROOT), &path).unwrap();
+    let overlay = Source::new(id, "#let velocity = $sqrt(12345)$".into());
+    let updated = Snapshot::compile(&revision(
+        project.source_file().clone(),
+        HashMap::from([(path.clone(), overlay)]),
+    ));
+    assert!(updated.dependencies().contains(&path));
+    assert!(layout(&updated, 0).rasterize().width() > layout(&original, 0).rasterize().width());
 }
 
 #[test]
 fn editor_size_overrides_document_size() {
-    let project = Project::from_text("#set text(size: 24pt)\n$frac(1, 22)$");
+    let project = project("#set text(size: 24pt)\n$frac(1, 22)$");
     let snapshot = Snapshot::compile(&project);
     let small = layout(&snapshot, 0);
     let big = snapshot.layout(0, 240., 22.).unwrap().unwrap();
@@ -126,7 +151,7 @@ fn editor_size_overrides_document_size() {
 
 #[test]
 fn fallback_respects_reachability_in_an_invalid_document() {
-    let project = Project::from_text("#let k = 42\n$ #k $\n#missing\n$ y $");
+    let project = project("#let k = 42\n$ #k $\n#missing\n$ y $");
     let snapshot = Snapshot::compile(&project);
     assert!(snapshot.document().is_err());
     let recovered = layout(&snapshot, 0);
@@ -137,7 +162,7 @@ fn fallback_respects_reachability_in_an_invalid_document() {
 
 #[test]
 fn counter_includes_generated_equations_but_not_unnumbered_ones() {
-    let project = Project::from_text(
+    let project = project(
         r#"
 #set math.equation(numbering: "(1)")
 #for i in range(3) [$ #i $]
@@ -157,7 +182,7 @@ $ y $
 
 #[test]
 fn contextual_number_uses_document_location_not_editor_page() {
-    let project = Project::from_text(
+    let project = project(
         r#"
 #set math.equation(numbering: n => context [P#counter(page).get().first():#n])
 $ a $
@@ -179,12 +204,14 @@ $ b $
 
 #[test]
 fn same_span_picks_up_a_style_only_edit() {
-    let mut project = Project::from_text("#show math.equation: set text(fill: red)\n$x$");
+    let project = project("#show math.equation: set text(fill: red)\n$x$");
     let first = Snapshot::compile(&project);
     let span = first.candidates()[0].span;
     let red = layout(&first, 0).rasterize();
     let pos = project.source_file().text().find("red").unwrap();
-    project.edit(pos..pos + 3, "blue");
+    let mut main = project.source_file().clone();
+    main.edit(pos..pos + 3, "blue");
+    let project = revision(main, HashMap::new());
     let second = Snapshot::compile(&project);
     assert_eq!(second.candidates()[0].span, span);
     let blue = layout(&second, 0).rasterize();
@@ -195,7 +222,7 @@ fn same_span_picks_up_a_style_only_edit() {
 #[test]
 fn narrow_display_keeps_the_complete_equation_and_number_gutter() {
     let formula = "$ x_1 + x_2 + x_3 + x_4 + x_5 + x_6 + x_7 + x_8 + x_9 + x_10 $";
-    let project = Project::from_text(&format!(
+    let project = project(&format!(
         "{formula}\n#set math.equation(numbering: \"(1)\")\n{formula}"
     ));
     let snapshot = Snapshot::compile(&project);
@@ -223,7 +250,7 @@ fn narrow_display_keeps_the_complete_equation_and_number_gutter() {
 
 #[test]
 fn tall_inline_math_is_not_clipped_to_paragraph_leading() {
-    let project = Project::from_text("$frac(1, sqrt(2))$");
+    let project = project("$frac(1, sqrt(2))$");
     let snapshot = Snapshot::compile(&project);
     let cell = Cell {
         width: 10.try_into().unwrap(),
@@ -253,7 +280,7 @@ fn tall_inline_math_is_not_clipped_to_paragraph_leading() {
 
 #[test]
 fn native_capture_does_not_include_surrounding_show_rule_decorations() {
-    let project = Project::from_text("#show math.equation: it => box(fill: red, it)\n$x$");
+    let project = project("#show math.equation: it => box(fill: red, it)\n$x$");
     let snapshot = Snapshot::compile(&project);
     let page = &snapshot.document().as_ref().unwrap().pages()[0];
     let original = typst_render::render(page, &Default::default());
@@ -269,7 +296,7 @@ fn no_arbitrary_capture_for_reused_or_replaced_content() {
         "#let twice(x) = [#x #x]\n#twice[$x$]",
         "#show math.equation: it => [omitted]\n$x$",
     ] {
-        let project = Project::from_text(source);
+        let project = project(source);
         let snapshot = Snapshot::compile(&project);
         snapshot.document().as_ref().unwrap();
         assert_eq!(snapshot.candidates().len(), 1);

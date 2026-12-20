@@ -1,4 +1,4 @@
-#import "lib/notation.typ": velocity
+#import "notation.typ": velocity
 #set page(width: 430pt, height: auto, margin: 12pt)
 #set text(size: 18pt)
 #show math.equation: set text(fill: rgb("#3065bf"))

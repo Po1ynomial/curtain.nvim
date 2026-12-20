@@ -35,13 +35,13 @@ pub fn trace_equation(world: &dyn World, span: Span) -> Option<Content> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::Project;
+    use crate::tests::project;
     use typst::syntax::{SyntaxKind, SyntaxNode};
 
     fn trace(text: &str) -> Option<Content> {
-        let world = Project::from_text(text);
-        let source = world.source(world.main()).unwrap();
-        // Probe evaluator behavior even for constructs excluded by discovery.
+        let world = project(text);
+        let source = world.source_file();
+        // Exercise the evaluator even for constructs excluded by discovery.
         fn first_equation(node: &SyntaxNode) -> Option<Span> {
             if node.kind() == SyntaxKind::Equation {
                 return Some(node.span());
@@ -71,8 +71,8 @@ mod tests {
 
     #[test]
     fn rejects_non_equation_content() {
-        let world = Project::from_text("text");
-        let source = world.source(world.main()).unwrap();
+        let world = project("text");
+        let source = world.source_file();
         let span = source.root().children().next().unwrap().span();
         assert!(trace_equation(&world, span).is_none());
     }

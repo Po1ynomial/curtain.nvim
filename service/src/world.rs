@@ -1,4 +1,4 @@
-//! Typst worlds for editor revisions and the deterministic in-memory probe.
+//! Typst worlds for immutable editor revisions.
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -45,6 +45,8 @@ impl Environment {
     pub fn new(inputs: BTreeMap<String, String>, download: bool, foreground: [u8; 3]) -> Self {
         static FONTS: LazyLock<FontStore> = LazyLock::new(|| {
             let mut store = FontStore::new();
+            // Unit tests compare rendered pixels independently of host fonts.
+            #[cfg(not(test))]
             store.extend(fonts::system());
             store.extend(fonts::embedded());
             store
@@ -85,7 +87,7 @@ pub struct Project {
     overlays: Arc<HashMap<FileId, Overlay>>,
     library: Arc<LazyHash<Library>>,
     fonts: &'static FontStore,
-    disk: Option<Arc<FileStore<Disk>>>,
+    disk: Arc<FileStore<Disk>>,
 }
 
 /// Open buffers can belong to different project roots. Preserve incremental
@@ -133,7 +135,7 @@ impl Project {
             overlays: Arc::new(buffers),
             library: env.library.clone(),
             fonts: env.fonts,
-            disk: Some(Arc::new(FileStore::new(Disk {
+            disk: Arc::new(FileStore::new(Disk {
                 root,
                 overlays,
                 aliases: OnceLock::new(),
@@ -141,17 +143,14 @@ impl Project {
                 download: env.download,
                 dependencies: Mutex::default(),
                 now: OnceLock::new(),
-            }))),
+            })),
         }
     }
 
     /// Track the requested path even on failure, plus the resolved target and
     /// the editor's spelling of any overlay used to serve it.
     pub fn dependencies(&self) -> Vec<PathBuf> {
-        let Some(files) = &self.disk else {
-            return vec![];
-        };
-        files
+        self.disk
             .loader()
             .dependencies
             .lock()
@@ -161,39 +160,13 @@ impl Project {
             .collect()
     }
 
-    /// The probe never consults the host filesystem, package registry or clock.
-    pub fn from_text(text: &str) -> Self {
-        static LIBRARY: LazyLock<Arc<LazyHash<Library>>> =
-            LazyLock::new(|| Arc::new(capture::instrumented(capture::ORIGINAL.clone())));
-        static FONTS: LazyLock<FontStore> = LazyLock::new(|| {
-            let mut store = FontStore::new();
-            store.extend(fonts::embedded());
-            store
-        });
-        Self {
-            main: Source::new(project_id("/main.typ"), text.into()),
-            overlays: Arc::default(),
-            library: LIBRARY.clone(),
-            fonts: &FONTS,
-            disk: None,
-        }
-    }
-
-    pub fn insert(&mut self, path: &str, text: &str) {
-        let id = project_id(path);
-        Arc::make_mut(&mut self.overlays).insert(id, Overlay::new(Source::new(id, text.into())));
-    }
-
     pub fn source_file(&self) -> &Source {
         &self.main
     }
 
-    pub fn edit(&mut self, range: std::ops::Range<usize>, text: &str) {
-        self.main.edit(range, text);
-    }
-
     /// Control group for measuring whether the capture rule changes output.
-    pub fn uninstrumented(&self) -> Self {
+    #[cfg(test)]
+    pub(crate) fn uninstrumented(&self) -> Self {
         let mut library = (**self.library).clone();
         library.rules = capture::ORIGINAL.rules.clone();
         Self {
@@ -207,22 +180,10 @@ impl Project {
             return Some(&self.main);
         }
         let overlay = self.overlays.get(&id)?;
-        if let Some(files) = &self.disk {
-            let disk = files.loader();
-            disk.record(&disk.root, id).ok()?;
-        }
+        let disk = self.disk.loader();
+        disk.record(&disk.root, id).ok()?;
         Some(overlay.source(id))
     }
-
-    fn files(&self, id: FileId) -> FileResult<&FileStore<Disk>> {
-        self.disk
-            .as_deref()
-            .ok_or_else(|| FileError::NotFound(id.vpath().get_with_slash().into()))
-    }
-}
-
-fn project_id(path: &str) -> FileId {
-    RootedPath::new(VirtualRoot::Project, VirtualPath::new(path).unwrap()).intern()
 }
 
 struct Disk {
@@ -336,14 +297,14 @@ impl World for Project {
         if let Some(source) = self.buffer(id) {
             return Ok(source.clone());
         }
-        self.files(id)?.source(id)
+        self.disk.source(id)
     }
 
     fn file(&self, id: FileId) -> FileResult<Bytes> {
         if let Some(source) = self.buffer(id) {
             return Ok(Bytes::from_string(source.clone()));
         }
-        self.files(id)?.file(id)
+        self.disk.file(id)
     }
 
     fn font(&self, index: usize) -> Option<Font> {
@@ -351,7 +312,7 @@ impl World for Project {
     }
 
     fn today(&self, offset: Option<Duration>) -> Option<Datetime> {
-        let mut now = *self.disk.as_ref()?.loader().now.get_or_init(|| {
+        let mut now = *self.disk.loader().now.get_or_init(|| {
             OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc())
         });
         if let Some(offset) = offset {
@@ -372,6 +333,10 @@ mod tests {
 
     static ENV: LazyLock<Environment> =
         LazyLock::new(|| Environment::new(BTreeMap::new(), false, [0; 3]));
+
+    fn project_id(path: &str) -> FileId {
+        RootedPath::new(VirtualRoot::Project, VirtualPath::new(path).unwrap()).intern()
+    }
 
     fn project(root: &Path) -> Project {
         Project::new(

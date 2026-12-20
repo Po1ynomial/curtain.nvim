@@ -17,7 +17,7 @@ use typst_layout::PagedDocument;
 
 pub(crate) static ORIGINAL: LazyLock<Library> = LazyLock::new(Library::default);
 
-/// Install the same capture rule on both the probe and configured libraries.
+/// Replace only the paged equation rule, preserving the configured library.
 pub(crate) fn instrumented(mut library: Library) -> LazyHash<Library> {
     library
         .rules

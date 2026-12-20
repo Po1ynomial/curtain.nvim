@@ -49,14 +49,11 @@ fn supersession_reuses_running_work_and_priority_is_global() {
     );
     assert_eq!(session.next_job().unwrap().stamp.doc, 1);
     assert!(session.next_job().is_none());
-    let snapshot = Snapshot::compile(&curtain_service::world::Project::from_text("$x$"));
+    let dir = tempfile::tempdir().unwrap();
+    let store = curtain_service::asset::Store::new(dir.path().into()).unwrap();
+    let result = job.task.run(&store);
     session
-        .finish(
-            &mut vec![],
-            job.stamp,
-            None,
-            Ok(Output::Compiled(Arc::new(snapshot))),
-        )
+        .finish(&mut vec![], job.stamp, None, result)
         .unwrap();
     let Task::Render { key, .. } = session.next_job().unwrap().task else {
         panic!("compiled twice")

@@ -6,6 +6,9 @@ pub mod document;
 mod trace;
 pub mod world;
 
+#[cfg(test)]
+mod tests;
+
 use std::collections::HashMap;
 use std::num::NonZeroU16;
 
