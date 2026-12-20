@@ -1,0 +1,67 @@
+*curtain.txt*      Render Typst math in Neovim                       *curtain*
+
+Curtain requires Neovim 0.13+, 'termguicolors' and a local Kitty-compatible
+terminal with Unicode placeholders and file-backed graphics. It skips tmux
+and SSH sessions.
+
+USAGE                                                         *curtain-usage*
+
+Open a Typst buffer. Move the cursor anywhere inside an equation, including
+either $ delimiter, to reveal its source. A live preview appears above or
+below it. Move away to restore the rendered equation. Other splits keep
+their own view.
+
+Inline math stays on one row and may be clipped. The preview uses extra rows
+when needed. If an edit breaks an equation, the last successful preview stays
+visible until you leave the equation or delete it.
+
+Visual and Select modes reveal selected equations without a preview. Curtain
+leaves the source visible when it cannot render an equation or place it
+without hiding surrounding text.
+
+SETUP                                                       *curtain.setup()*
+
+Call setup once, or set `opts` in your lazy.nvim spec instead. For example,
+to use only local packages: >lua
+    require('curtain').setup({ offline = true })
+<
+Omit the options table to use these defaults:
+
+    auto_attach   Enable Curtain in Typst buffers automatically. Set to false
+                  to use |curtain.enable()| manually. Default: true.
+
+    size_pt       Math baseline in points, an integer from 1 to 256.
+                  Default: 11.
+
+    offline       Prevent Typst package downloads. Locally installed packages
+                  remain available. Default: false.
+
+    inputs        Table of string keys and values for Typst's `sys.inputs`.
+                  Default: {}.
+
+    root          Function taking a buffer number and absolute file path.
+                  Return an absolute project root or nil for the default.
+                  Curtain looks for typst.toml, then .git, then uses the
+                  file's directory.
+
+    service       Path to the curtain-service executable. Defaults to
+                  service/target/release/curtain-service in the plugin.
+
+LUA FUNCTIONS                                                   *curtain-api*
+
+                                                           *curtain.enable()*
+    require('curtain').enable({bufnr})
+        Enable rendering for a Typst buffer. Omit {bufnr} or pass 0 for the
+        current buffer.
+
+                                                          *curtain.disable()*
+    require('curtain').disable({bufnr})
+        Restore the source in every window showing the buffer. Omit {bufnr}
+        or pass 0 for the current buffer. Use |curtain.enable()| to resume.
+
+                                                         *curtain.rerender()*
+    require('curtain').rerender()
+        Recheck dependencies and refresh all enabled buffers. This also
+        retries the renderer if it failed to start.
+
+vim:tw=78:ts=8:noet:ft=help:norl:
