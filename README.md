@@ -1,5 +1,7 @@
 # curtain.nvim
 
+[![CI](https://github.com/Po1ynomial/curtain.nvim/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/Po1ynomial/curtain.nvim/actions/workflows/ci.yml)
+
 Render Typst math directly in Neovim. Move the cursor onto an equation to edit its source with a live preview. Move away to see the rendered equation again.
 
 ## Features
