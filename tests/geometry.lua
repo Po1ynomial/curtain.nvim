@@ -1,6 +1,7 @@
 -- Geometry at an 11 pt baseline, Typst 0.15.1. Keep reference widths and
 -- inline placement sizes. Displays use the full image, even for small overflows.
 vim.opt.runtimepath:prepend(vim.fn.getcwd())
+local kitty = require('curtain.kitty')
 local layout = require('curtain.layout')
 local view = require('curtain.view')
 local client = require('curtain.client')
@@ -98,7 +99,7 @@ local function run()
     local w, h = cells[j].width, cells[j].height
     local asset = ev.asset
     local shown = asset.clipped or asset
-    local cols, rows = layout.fit(index.objects[i].kind, shown, 108, w, h, 296)
+    local cols, rows = layout.fit(index.objects[i].kind, shown, 108, w, h, kitty.limit)
     local got = { shown.width, shown.height, cols, rows, asset.width, asset.height }
     local want = { case[3][j], case[2] * h, case[4][j], case[2], case[3][j], (case[5] or case[2]) * h }
     assert(
@@ -121,9 +122,9 @@ local function run()
   assert(#both == 1)
   local full = both[1].asset
   assert(not full.clipped and full.width == 41 and full.height == 39)
-  local preview_cols, preview_rows = layout.fit('block', full, 108, 7, 13, 296)
+  local preview_cols, preview_rows = layout.fit('block', full, 108, 7, 13, kitty.limit)
   assert(preview_cols == 6 and preview_rows == 3)
-  local cols, rows = layout.fit('inline', full, 108, 7, 13, 296)
+  local cols, rows = layout.fit('inline', full, 108, 7, 13, kitty.limit)
   assert(cols == 2 and rows == 1)
 end
 

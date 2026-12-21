@@ -104,7 +104,7 @@ check_deleted(taller)
 
 -- Reset is reusable, and an empty frame sweeps the entire previous frame.
 local limit = kitty.limit
-assert(limit > 0 and limit % 1 == 0)
+assert(limit == 297, 'expected the complete Kitty row/column table')
 graphics:begin()
 assert(not pcall(graphics.use, graphics, path, limit + 1, 1))
 assert(not pcall(graphics.use, graphics, path, 1, limit + 1))
@@ -112,6 +112,7 @@ local full = graphics:use(path, limit, limit)
 graphics:finish()
 assert(flush():find(vim.base64.encode(path), 1, true))
 assert(#full.lines == limit)
+assert(vim.endswith(full.lines[limit], p .. '\u{1D244}\u{1D244}'))
 for _, line in ipairs(full.lines) do
   assert(api.nvim_strwidth(line) == limit)
 end
