@@ -7,7 +7,7 @@ Render Typst math directly in Neovim. Move the cursor onto an equation to edit i
 ## Features
 
 - **Inline and display math.** Inline equations stay on one row. Display equations fit the window and keep their numbering.
-- **Live preview.** See the equation above or below its source as you type. If an edit breaks the equation, the last successful preview stays visible.
+- **Live preview.** See the equation above or below its source as you type.
 - **Native Typst rendering.** Use definitions, imports and math styles from your document without a separate preamble.
 - **Independent splits.** Edit the source in one window while another shows the rendered equation.
 - **Selection support.** Visual and Select modes reveal the source of equations you select.
@@ -35,7 +35,7 @@ With [lazy.nvim](https://github.com/folke/lazy.nvim):
 
 lazy.nvim builds the renderer on installation and updates. Open a `.typ` file to start rendering.
 
-For a manual installation, run the following from the plugin directory after cloning or updating, then call `require('curtain').setup()` in your Neovim configuration:
+For a manual installation, run the following from the plugin directory after cloning, then call `require('curtain').setup()` in your Neovim configuration:
 
 ```sh
 cargo build --manifest-path service/Cargo.toml --release --locked
@@ -46,6 +46,10 @@ Rebuild the renderer if Curtain reports an incompatible service after updating. 
 ## Configuration
 
 No configuration is required. To prevent Typst package downloads, set `opts = { offline = true }` in the plugin spec. See `:help curtain` for all options and Lua functions.
+
+## Acknowledgements
+
+Curtain was inspired by [math-conceal.nvim](https://github.com/pxwg/math-conceal.nvim). Special thanks to [@pxwg](https://github.com/pxwg) for the many insightful discussions.
 
 ## License
 

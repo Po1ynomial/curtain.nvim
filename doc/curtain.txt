@@ -95,9 +95,8 @@ Blank images or placeholder characters ~
     rendering off, set `auto_attach = false`.
 
 Missing or incompatible service ~
-     Run the build command under |curtain.setup()|. If you set `service`,
-     check that it points to the rebuilt executable and has execute
-     permission. After fixing the installation, use |curtain.rerender()| to
-     retry.
+    Run the build command under |curtain.setup()|. If you set `service`, check
+    that it points to the rebuilt executable and has execute permission. After
+    fixing the installation, use |curtain.rerender()| to retry.
 
 vim:tw=78:ts=8:noet:ft=help:norl:
