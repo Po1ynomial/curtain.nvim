@@ -18,7 +18,7 @@ local function receive(event, id)
   assert(ok, 'timeout waiting for ' .. event)
   assert(not failure, failure)
   local response = table.remove(events, 1)
-  if response.v ~= 1 or response.event ~= event or response.id ~= (id or vim.NIL) then
+  if response.v ~= 2 or response.event ~= event or response.id ~= (id or vim.NIL) then
     error(vim.inspect(response))
   end
   return response
@@ -28,7 +28,7 @@ end
 ---@return integer
 local function send(command)
   sequence = sequence + 1
-  command.id, command.v = sequence, 1
+  command.id, command.v = sequence, 2
   api.nvim_chan_send(job, vim.json.encode(command) .. '\n')
   return sequence
 end

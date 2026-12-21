@@ -1,11 +1,14 @@
+local service = require('curtain.service')
 local M = {}
+-- Compatibility policy: service/src/protocol.rs
+local VERSION = 2
 local MAX_ID = 2 ^ 53 - 1 -- Last safe integer in a Lua number.
 
----Check the v1 envelope and event shape, not document or rendering semantics.
+---Check the envelope and event shape, not document or rendering semantics.
 ---@param event any
 ---@return boolean
 local function valid(event)
-  if type(event) ~= 'table' or event.v ~= 1 or event.id == nil then
+  if type(event) ~= 'table' or type(event.v) ~= 'number' or event.id == nil then
     return false
   end
   local name, id = event.event, event.id
@@ -35,7 +38,7 @@ end
 ---@param command table
 ---@param id integer
 local function write(job, command, id)
-  local request = vim.tbl_extend('force', command, { v = 1, id = id })
+  local request = vim.tbl_extend('force', command, { v = VERSION, id = id })
   local line = vim.json.encode(request) .. '\n'
   assert(vim.fn.chansend(job, line) == #line, 'could not write to service stdin')
 end
@@ -44,7 +47,7 @@ end
 ---A transport failure is terminal; protocol errors are ordinary events.
 ---@param argv string[]
 ---@param on_event fun(event: table)
----@param on_failure fun(message: string)
+---@param on_failure fun(message: string, permanent?: boolean)
 ---@return curtain.Client
 function M.start(argv, on_event, on_failure)
   ---@class curtain.Client
@@ -57,7 +60,8 @@ function M.start(argv, on_event, on_failure)
   local stderr = ''
 
   ---@param message string
-  local function fail(message)
+  ---@param permanent? boolean
+  local function fail(message, permanent)
     if stopped or failed then
       return
     end
@@ -68,7 +72,7 @@ function M.start(argv, on_event, on_failure)
     end
     vim.schedule(function()
       if not stopped then
-        on_failure(message)
+        on_failure(message, permanent)
       end
     end)
   end
@@ -78,6 +82,16 @@ function M.start(argv, on_event, on_failure)
     local ok, event = pcall(vim.json.decode, line)
     if not ok or not valid(event) then
       return fail('Malformed curtain-service event: ' .. line:sub(1, 160))
+    end
+    if event.v ~= VERSION then
+      return fail(
+        ('Incompatible curtain-service protocol: expected v%d, got v%s. %s'):format(
+          VERSION,
+          event.v,
+          service.rebuild(argv[1])
+        ),
+        true
+      )
     end
     local name, id = event.event, event.id
     if name == 'ready' then

@@ -207,9 +207,12 @@ function Session:start()
   self.failed = false
   self.client = Client.start(service.argv(self.config.service), function(event)
     self:receive(event)
-  end, function(message)
+  end, function(message, permanent)
     self:disconnect()
-    if self.retried then
+    if permanent then
+      self.failed = true
+      warn(message)
+    elseif self.retried then
       self.failed = true
       warn(message .. " (use :lua require('curtain').rerender() to retry)")
     elseif next(self.docs) then

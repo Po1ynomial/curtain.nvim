@@ -43,13 +43,23 @@ local function run()
   api.nvim_exec_autocmds('FocusGained', { group = 'Curtain' })
   api.nvim_exec_autocmds('BufWritePost', { group = 'Curtain' })
   assert(jobs == 0 and #warnings == 2)
+  -- An executable v1 peer is just as deterministic as a missing binary.
+  vim.fn.writefile({ '#!/bin/sh', 'read -r request', [[echo '{"v":1,"event":"ready","id":null}']] }, custom)
+  assert(vim.fn.setfperm(custom, 'rwx------') == 1)
+  curtain.rerender()
+  assert(vim.wait(5000, function()
+    return #warnings == 3
+  end, 5))
+  assert(warnings[3]:find('expected v2, got v1') and warnings[3]:find('Rebuild'), warnings[3])
+  api.nvim_exec_autocmds('FocusGained', { group = 'Curtain' })
+  assert(jobs == 1)
   vim.fn.delete(custom)
   assert(vim.uv.fs_symlink(binary, custom))
   curtain.rerender()
   assert(vim.wait(5000, function()
-    return rendered or #warnings > 2
+    return rendered or #warnings > 3
   end, 5))
-  assert(rendered and jobs == 1 and #warnings == 2, vim.inspect(warnings))
+  assert(rendered and jobs == 2 and #warnings == 3, vim.inspect(warnings))
 end
 
 local ok, err = xpcall(run, debug.traceback)

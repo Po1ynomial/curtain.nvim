@@ -45,7 +45,7 @@ fn supersession_reuses_running_work_and_priority_is_global() {
     let events = demand(&mut session, 5, 2, "preview");
     assert_eq!(
         events,
-        [json!({"v":1,"id":4,"event":"done","status":"cancelled"})]
+        [json!({"v":2,"id":4,"event":"done","status":"cancelled"})]
     );
     assert_eq!(session.next_job().unwrap().stamp.doc, 1);
     assert!(session.next_job().is_none());

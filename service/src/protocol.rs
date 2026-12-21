@@ -1,4 +1,4 @@
-//! JSON Lines v1. One terminal `done` or `error` per request. Notifications
+//! JSON Lines. One terminal `done` or `error` per request. Notifications
 //! about a dependent buffer have a null request id.
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -11,7 +11,11 @@ use curtain_service::{
 };
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 1;
+/// Bump when either side can no longer correctly interpret the other's messages,
+/// including changes to field semantics and defaults. Compatible additions and
+/// internal rendering changes don't require a bump. Update the Lua client and
+/// protocol tests together.
+pub const VERSION: u32 = 2;
 pub type Id = u64;
 
 #[derive(Deserialize)]

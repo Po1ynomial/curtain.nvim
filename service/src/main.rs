@@ -107,7 +107,7 @@ fn serve(store: Store) -> io::Result<()> {
                         id,
                         Event::Error {
                             code: "version",
-                            message: "expected protocol v1",
+                            message: &format!("expected protocol v{VERSION}, got v{v}"),
                         },
                     )?;
                 } else {

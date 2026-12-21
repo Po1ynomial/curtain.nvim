@@ -50,7 +50,7 @@ impl Client {
             dir,
             seq: 0,
         };
-        assert_eq!(client.read(), json!({"event":"ready","v":1,"id":null}));
+        assert_eq!(client.read(), json!({"event":"ready","v":2,"id":null}));
         client
     }
 
@@ -64,7 +64,7 @@ impl Client {
         self.seq += 1;
         command["id"] = json!(self.seq);
         if command.get("v").is_none() {
-            command["v"] = json!(1);
+            command["v"] = json!(2);
         }
         writeln!(self.child.stdin.as_mut().unwrap(), "{command}").unwrap();
         self.seq
@@ -76,7 +76,7 @@ impl Client {
         loop {
             let event = self.read();
             assert!(event["id"] == id || event["id"].is_null(), "{event}");
-            assert_eq!(event["v"], 1);
+            assert_eq!(event["v"], 2);
             assert_ne!(event["event"], "error", "{event}");
             if event["event"] == "done" {
                 assert_eq!(event["status"], "ok");
@@ -318,6 +318,7 @@ fn malformed_requests_and_invalid_edits_do_not_desynchronize_the_stream() {
     let mut c = Client::start();
     writeln!(c.child.stdin.as_mut().unwrap(), "not json").unwrap();
     assert_eq!(c.read()["code"], "invalid_request");
+    c.error(json!({"op":"shutdown","v":1}), "version");
     c.error(json!({"op":"shutdown","v":99}), "version");
     c.error(json!({"op":"unknown"}), "invalid_request");
     let initial = &c.open(1, "a.typ", "$x$\n#unknown")[0];
