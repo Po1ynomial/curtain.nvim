@@ -39,7 +39,7 @@ local function wait(id, superseded)
   local ok = vim.wait(30000, function()
     return failure ~= nil or reply.status ~= nil
   end, 1)
-  assert(ok and not failure, failure or 'timeout waiting for request ' .. id)
+  assert(ok and not failure, failure or ('timeout waiting for request ' .. id))
   replies[id] = nil
   assert(superseded or reply.status == 'ok', 'unexpected cancellation: ' .. id)
   return reply

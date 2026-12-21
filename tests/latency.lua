@@ -16,8 +16,12 @@ local samples = {}
 local original_attach = api.nvim_buf_attach
 local original_mark = api.nvim_buf_set_extmark
 local current, ready, previous
+---@diagnostic disable-next-line: duplicate-set-field
 api.nvim_buf_attach = function(buf, events, opts)
   local lines = opts.on_lines
+  if not lines then
+    return original_attach(buf, events, opts)
+  end
   opts.on_lines = function(...)
     local start = now()
     local result = lines(...)
@@ -28,6 +32,7 @@ api.nvim_buf_attach = function(buf, events, opts)
   end
   return original_attach(buf, events, opts)
 end
+---@diagnostic disable-next-line: duplicate-set-field
 api.nvim_buf_set_extmark = function(buf, ns, row, col, opts)
   local id = original_mark(buf, ns, row, col, opts)
   if opts.virt_lines and opts.right_gravity == false then

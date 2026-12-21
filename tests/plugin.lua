@@ -11,9 +11,11 @@ vim.o.termguicolors = true
 vim.env.TERM = 'xterm-kitty'
 vim.env.TMUX, vim.env.SSH_TTY = nil, nil
 local writes, errors = {}, {}
+---@diagnostic disable-next-line: duplicate-set-field
 api.nvim_ui_send = function(data)
   writes[#writes + 1] = data
 end
+---@diagnostic disable-next-line: duplicate-set-field
 vim.notify = function(err)
   errors[#errors + 1] = err
 end
@@ -106,7 +108,7 @@ local function run()
 
   vim.cmd('vsplit')
   local right = api.nvim_get_current_win()
-  api.nvim_win_set_width(right, 26)
+  api.nvim_win_resize(right, 26, -1, {})
   move(right, 2, 7) -- opening delimiter
   wait(function()
     return #marks(right, 2) == 3 and preview(right, 2) and image(right, 17) and image(left, 17)

@@ -2,6 +2,7 @@
 vim.opt.runtimepath:prepend(vim.fn.getcwd())
 local api = vim.api
 local writes = {}
+---@diagnostic disable-next-line: duplicate-set-field
 api.nvim_ui_send = function(data)
   writes[#writes + 1] = data
 end

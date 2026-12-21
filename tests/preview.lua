@@ -8,11 +8,12 @@ vim.env.TMUX, vim.env.SSH_TTY = nil, nil
 vim.o.termguicolors, vim.o.swapfile, vim.o.lines = true, false, 36
 local live, errors = {}, {}
 local sent, removed = 0, 0
+---@diagnostic disable-next-line: duplicate-set-field
 api.nvim_ui_send = function(batch)
   for command in batch:gmatch('\27_G(.-)\27\\') do
-    local id = tonumber(command:match('i=(%d+)'))
+    local id = assert(tonumber(command:match('i=(%d+)')), 'missing image ID: ' .. command)
     if command:find('a=t', 1, true) then
-      assert(id and not live[id])
+      assert(not live[id])
       live[id] = vim.base64.decode(command:match(';(.+)$'))
       sent = sent + 1
     elseif command:find('a=d', 1, true) then
@@ -22,6 +23,7 @@ api.nvim_ui_send = function(batch)
     end
   end
 end
+---@diagnostic disable-next-line: duplicate-set-field
 vim.notify = function(err)
   errors[#errors + 1] = err
 end
@@ -56,7 +58,7 @@ local function marks(win)
 end
 local function preview(win)
   for _, mark in ipairs(marks(win)) do
-    local m = mark[4]
+    local m = assert(mark[4], 'missing extmark details')
     if m.virt_lines and not m.right_gravity then
       local chunks = m.virt_lines[1]
       local id = api.nvim_get_hl(0, { name = chunks[#chunks][2] }).fg
@@ -336,7 +338,7 @@ local function run()
   end, 'leave Visual')
   for i = 1, 80 do
     move(1, i % 2 == 0 and 12 or 2)
-    api.nvim_win_set_width(active, 14 + i % 20)
+    api.nvim_win_resize(active, 14 + i % 20, -1, {})
     vim.cmd('redraw')
     if i % 5 == 0 then
       vim.wait(3)
