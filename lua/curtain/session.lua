@@ -3,6 +3,7 @@
 -- must never be applied to another buffer with the same number or revision.
 local api = vim.api
 local Client = require('curtain.client')
+local service = require('curtain.service')
 local View = require('curtain.view')
 
 ---@class curtain.Splice
@@ -197,9 +198,14 @@ end
 -- Reopen the complete overlay set before any new demand. One automatic retry
 -- per failure episode; a persistently broken executable must not spin.
 function Session:start()
+  local issue = service.check(self.config.service)
+  if issue then
+    self.failed = true
+    warn(issue)
+    return
+  end
   self.failed = false
-  local argv = { self.config.service, '--cache-dir', vim.fs.joinpath(vim.fn.stdpath('cache'), 'curtain') }
-  self.client = Client.start(argv, function(event)
+  self.client = Client.start(service.argv(self.config.service), function(event)
     self:receive(event)
   end, function(message)
     self:disconnect()
@@ -231,8 +237,9 @@ function Session:stop()
 end
 
 ---@param reopen boolean
-function Session:refresh(reopen)
-  if not next(self.docs) then
+---@param manual? boolean Only explicit rerender should retry a failed installation.
+function Session:refresh(reopen, manual)
+  if not next(self.docs) or (self.failed and not manual) then
     return
   end
   if reopen then

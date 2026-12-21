@@ -1,5 +1,6 @@
 local api = vim.api
 local Session = require('curtain.session')
+local service = require('curtain.service')
 local terminal = require('curtain.terminal')
 local M = {}
 
@@ -11,7 +12,6 @@ local M = {}
 ---@field root? fun(buf:integer, path:string):string? Resolve absolute project root
 ---@field size_pt? integer Editor math baseline in points (default 11)
 
-local plugin = vim.fs.abspath(vim.fs.dirname(debug.getinfo(1, 'S').source:sub(2)) .. '/../..')
 local provider = api.nvim_create_namespace('curtain.redraw')
 local session ---@type curtain.Session?
 local overrides = {}
@@ -51,7 +51,7 @@ end
 
 function M.rerender()
   if session then
-    session:refresh(false)
+    session:refresh(false, true)
   end
 end
 
@@ -60,7 +60,7 @@ local function configure(opts)
     auto_attach = true,
     offline = false,
     inputs = vim.empty_dict(),
-    service = vim.fs.joinpath(vim.fs.normalize(plugin), 'service', 'target', 'release', 'curtain-service'),
+    service = service.default,
   }, opts or {})
   vim.validate('auto_attach', config.auto_attach, 'boolean')
   vim.validate('offline', config.offline, 'boolean')
