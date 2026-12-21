@@ -272,6 +272,7 @@ end
 ---@param size integer
 ---@param cell {width:integer,height:integer}
 ---@param inside boolean
+---@return string
 local function want(doc, obj, width, size, cell, inside)
   -- One key per geometry. Another split must not demote the active preview.
   local item = { object = obj.id, width_pt = obj.kind == 'inline' and 1 or width, size_pt = size, cell = cell }
@@ -328,29 +329,71 @@ function View:place(v, obj, plan, key, asset, width, cw, ch)
   v.placed[obj.id] = p
 end
 
+---@param graphics curtain.Graphics
+---@param v curtain.Window
+---@param active boolean
+---@param selected curtain.Selection?
+---@param cursor curtain.Position?
+local function draw_pending(graphics, v, active, selected, cursor)
+  local prev = v.preview
+  if prev and active and not selected then
+    graphics:use(prev.asset.path, prev.cols, prev.rows)
+  else
+    preview.clear(v)
+  end
+  for id, p in pairs(v.placed) do
+    -- Untouched placements track line shifts even while the replacement
+    -- index is in flight. Moving onto one must still reveal it immediately.
+    if cursor and (selected and selected(p.extent) or not selected and contains(p.extent, cursor)) then
+      remove(v, id)
+    elseif refresh(v, id, p, cursor) then
+      graphics:use(p.asset.path, p.cols, p.rows)
+    end
+  end
+end
+
+---@param doc curtain.Document
+---@param obj curtain.Object
+---@param key string
+---@return curtain.Asset?
+local function preview_asset(doc, obj, key)
+  local full, last = doc.assets[key], doc.last
+  if full then
+    if not last or last.id ~= obj.id or last.asset ~= full then
+      doc.last = { id = obj.id, asset = full }
+    end
+    return full
+  end
+  if last and last.id == obj.id then
+    return last.asset
+  end
+end
+
+---@param doc curtain.Document
+---@param current curtain.Placement?
+---@param key string
+---@return curtain.Asset?
+local function placement_asset(doc, current, key)
+  local asset = doc.assets[key]
+  if asset then
+    return asset.clipped or asset
+  end
+  -- Only reuse an existing placement while pending. An explicit unavailable
+  -- result (false) always reveals source.
+  if asset == nil and current and current.key == key then
+    return current.asset
+  end
+end
+
 -- Called in the actual window so foldclosed() observes its local fold state.
 ---@param v curtain.Window
 ---@param doc curtain.Document
+---@param active boolean
 function View:draw(v, doc, active, cw, ch)
-  local selected = active and selection.current()
+  local selected = active and selection.current() or nil
   local cursor = active and cursor_in(v.win) or nil
   if not doc.objects then
-    if v.preview and active and not selected then
-      local p = v.preview
-      self.graphics:use(p.asset.path, p.cols, p.rows)
-    else
-      preview.clear(v)
-    end
-    for id, p in pairs(v.placed) do
-      -- Untouched placements track line shifts even while the replacement
-      -- index is in flight. Moving onto one must still reveal it immediately.
-      if cursor and (selected and selected(p.extent) or not selected and contains(p.extent, cursor)) then
-        remove(v, id)
-      elseif refresh(v, id, p, cursor) then
-        self.graphics:use(p.asset.path, p.cols, p.rows)
-      end
-    end
-    return
+    return draw_pending(self.graphics, v, active, selected, cursor)
   end
   local info = vim.fn.getwininfo(v.win)[1]
   local width = math.max(1, info.width - info.textoff)
@@ -361,9 +404,11 @@ function View:draw(v, doc, active, cw, ch)
   local pt = math.min(4094, math.max(1, math.floor(layout_width * self.size * cw / ch + 0.5)))
   local keep = {}
   local target, full
-  if cursor and not selected and doc.incomplete and contains(doc.incomplete, cursor) then
-    if not folded(doc.incomplete.start.row, doc.incomplete['end'].row) then
-      target, full = doc.incomplete, doc.last.asset
+  local last = doc.last
+  if cursor and not selected and last then
+    local extent = last.incomplete
+    if extent and contains(extent, cursor) and not folded(extent.start.row, extent['end'].row) then
+      target, full = extent, last.asset
     end
   end
   for i = first_visible(doc.objects, info.topline - 1), #doc.objects do
@@ -373,43 +418,30 @@ function View:draw(v, doc, active, cw, ch)
       break
     end
     if not folded(a.row, b.row) then
-      local inside = cursor ~= nil and not selected and contains(obj.extent, cursor)
-      local plan = not inside and plan_for(v.buf, obj.kind, obj.extent, cursor)
       -- Preview also works where the surrounding text precludes concealment.
-      local key = (inside or plan) and want(doc, obj, pt, self.size, cell, inside)
-      if inside then
+      if cursor and not selected and contains(obj.extent, cursor) then
+        local key = want(doc, obj, pt, self.size, cell, true)
         -- Even if an inactive split already shows the same one-row crop,
         -- a new full image must redraw the preview.
         doc.showing[key] = false
-        target = obj.extent
-        full = doc.assets[key]
-        if full then
-          if not doc.last or doc.last.asset ~= full then
-            doc.last = { id = obj.id, asset = full }
+        target, full = obj.extent, preview_asset(doc, obj, key)
+      else
+        local plan = plan_for(v.buf, obj.kind, obj.extent, cursor)
+        if plan then
+          local key = want(doc, obj, pt, self.size, cell, false)
+          if not (selected and selected(obj.extent)) then
+            local asset = placement_asset(doc, v.placed[obj.id], key)
+            if asset then
+              self:place(v, obj, plan, key, asset, width, cw, ch)
+              keep[obj.id] = true
+            end
+            -- A fresh generation often returns the same PNG for every
+            -- neighbor. Only skip redraw if *all* interested splits have it.
+            local path = asset and asset.path or false
+            local previous = doc.showing[key]
+            doc.showing[key] = (previous == nil or previous == path) and path or false
           end
-        elseif doc.last and doc.last.id == obj.id then
-          full = doc.last.asset
         end
-      elseif plan and not (selected and selected(obj.extent)) then
-        local current = v.placed[obj.id]
-        local asset = doc.assets[key]
-        if asset then
-          asset = asset.clipped or asset
-        end
-        -- Until the replacement arrives only keep an already-visible, indirect
-        -- hit. An explicit unavailable result (false) always reveals source.
-        if asset == nil and current and current.key == key then
-          asset = current.asset
-        end
-        if asset then
-          self:place(v, obj, plan, key, asset, width, cw, ch)
-          keep[obj.id] = true
-        end
-        -- A fresh generation often returns the same PNG for every
-        -- neighbor. Only skip redraw if *all* interested splits have it.
-        local path = asset and asset.path or false
-        local previous = doc.showing[key]
-        doc.showing[key] = (previous == nil or previous == path) and path or false
       end
     end
   end
@@ -418,7 +450,7 @@ function View:draw(v, doc, active, cw, ch)
       remove(v, id)
     end
   end
-  if full then
+  if target and full then
     preview.show(v, self.graphics, target, full, info, cw, ch)
   else
     preview.clear(v)

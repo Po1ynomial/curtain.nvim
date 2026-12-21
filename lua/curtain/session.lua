@@ -12,6 +12,11 @@ local View = require('curtain.view')
 ---@field old_end integer Exclusive byte column before the edit
 ---@field new_end integer Exclusive byte column after the edit
 
+---@class curtain.LastPreview
+---@field id integer
+---@field asset curtain.Asset
+---@field incomplete? curtain.Extent Syntax range if this equation is currently broken
+
 ---@class curtain.Document
 ---@field id integer
 ---@field buf integer
@@ -21,8 +26,7 @@ local View = require('curtain.view')
 ---@field splice? curtain.Splice|false Single-line byte edit, or false for a batch
 ---@field generation? integer
 ---@field objects? curtain.Object[]
----@field incomplete? curtain.Extent Retained syntax range for the last preview only
----@field last? {id:integer, asset:curtain.Asset} Last successful full image
+---@field last? curtain.LastPreview Last successful full image
 ---@field assets table<string,curtain.Rendering|false>
 ---@field renders table<integer,integer> Object ID to render revision
 ---@field wanted table<string,table>
@@ -71,7 +75,10 @@ end
 local function invalidate(doc)
   doc.splice = nil
   doc.objects, doc.generation, doc.requested, doc.demand = nil, nil, nil, nil
-  doc.assets, doc.renders, doc.incomplete = {}, {}, nil
+  doc.assets, doc.renders = {}, {}
+  if doc.last then
+    doc.last.incomplete = nil
+  end
 end
 
 ---@param doc curtain.Document
@@ -150,14 +157,15 @@ function Session:receive(event)
     end
     -- Rust can still recognize a broken expression by its opening delimiter.
     -- Never let its old image transfer to a new object at the same position.
-    if doc.last and not doc.renders[doc.last.id] then
+    local last = doc.last
+    if last and not doc.renders[last.id] then
       for _, anchor in ipairs(event.incomplete or {}) do
-        if anchor.id == doc.last.id then
-          doc.incomplete = anchor.extent
+        if anchor.id == last.id then
+          last.incomplete = anchor.extent
           break
         end
       end
-      if not doc.incomplete then
+      if not last.incomplete then
         doc.last = nil
       end
     end

@@ -169,7 +169,8 @@ function M.marks(plan, width, graphic, cols)
     -- Keep the continuation on the final carrier. A preview above the
     -- following row must not interrupt the image.
     local anchor = carriers > 0 and top + carriers - 1 or plan.last
-    add(anchor, 0, IMAGE_PRIORITY, M.virtual(graphic, padding, carriers == 0 and plan.reserve_last, carriers))
+    local above = carriers == 0 and plan.reserve_last == true
+    add(anchor, 0, IMAGE_PRIORITY, M.virtual(graphic, padding, above, carriers))
   end
   return marks
 end
