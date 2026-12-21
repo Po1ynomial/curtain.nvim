@@ -71,14 +71,19 @@ local function probe(chan)
     return true
   end
 
-  -- Query a single RGB pixel without storing it. Per KGP, a DA1 reply
-  -- preceding the graphics reply is negative evidence; silence alone isn't.
+  -- DA1 has no request ID and may answer another probe (e.g. Neovim's
+  -- OSC 52 check). Give the matching graphics reply until the deadline.
+  local saw_da1 = false
   local query = ('\27_Gi=%s,a=q,t=d,f=24,s=1,v=1;AAAA\27\\\27[c'):format(id)
   vim.tty.request(query, {
     chan = chan,
     timeout = 500,
     on_timeout = function()
-      finish('unknown', 'No terminal response; allowing rendering')
+      if saw_da1 then
+        finish('unsupported', 'Terminal answered DA1 but not the Kitty graphics query')
+      else
+        finish('unknown', 'No terminal response; allowing rendering')
+      end
     end,
   }, function(response)
     local fields, status = response:match('^\27_G([^;]+);(.*)$')
@@ -88,7 +93,7 @@ local function probe(chan)
       end
       return finish('unsupported', 'Kitty graphics query rejected: ' .. status)
     elseif response:match('^\27%[%?[%d;]+c$') then
-      return finish('unsupported', 'Terminal answered DA1 but not the Kitty graphics query')
+      saw_da1 = true
     end
   end)
   return result
