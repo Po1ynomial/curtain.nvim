@@ -1,10 +1,12 @@
--- Real editor + service. Only Kitty writes are intercepted. Track each live
+-- Real editor + service with a simulated terminal. Track each live
 -- terminal image ID so a stale preview, leaked grid or double release fails.
 vim.opt.runtimepath:prepend(vim.fn.getcwd())
 local api = vim.api
 local root = vim.fn.tempname()
 vim.env.XDG_CACHE_HOME = root
-vim.env.TMUX, vim.env.SSH_TTY = nil, nil
+require('curtain.terminal').check = function()
+  return 'supported', 'Test terminal'
+end
 vim.o.termguicolors, vim.o.swapfile, vim.o.lines = true, false, 36
 local live, errors = {}, {}
 local sent, removed = 0, 0

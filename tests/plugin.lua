@@ -1,5 +1,5 @@
--- Exercise the public client and the real service. Only the final terminal
--- write is intercepted; window state and extmarks are real Neovim objects.
+-- Exercise the public client and real service with a simulated terminal.
+-- Window state and extmarks are real Neovim objects.
 local api = vim.api
 local root = vim.fn.tempname()
 vim.env.XDG_CACHE_HOME = root
@@ -8,8 +8,9 @@ vim.o.swapfile = false
 vim.o.lines = 42
 vim.o.columns = 200
 vim.o.termguicolors = true
-vim.env.TERM = 'xterm-kitty'
-vim.env.TMUX, vim.env.SSH_TTY = nil, nil
+require('curtain.terminal').check = function()
+  return 'supported', 'Test terminal'
+end
 local writes, errors = {}, {}
 ---@diagnostic disable-next-line: duplicate-set-field
 api.nvim_ui_send = function(data)
