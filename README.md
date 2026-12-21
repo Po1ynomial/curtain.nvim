@@ -14,9 +14,11 @@ Render Typst math directly in Neovim. Move the cursor onto an equation to edit i
 
 ## Requirements
 
-- Neovim 0.13+ with `termguicolors` enabled
-- A local Kitty-compatible terminal with Unicode placeholders and file-backed graphics. Curtain skips tmux and SSH sessions.
-- Rust 1.92+ and Cargo to build the renderer. The Typst CLI is not required.
+- Linux or macOS, with Neovim 0.13+ and `termguicolors` enabled
+- A local terminal supporting the [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) (KGP), including Unicode placeholders and file-backed PNGs
+- Rust 1.92+ and Cargo to build the renderer.
+
+Tested in Kitty 0.51.1 on macOS. Other terminals implementing both features can work too. Multiplexers like tmux, GNU screen and Zellij are currently not supported.
 
 ## Installation
 
@@ -32,6 +34,14 @@ With [lazy.nvim](https://github.com/folke/lazy.nvim):
 ```
 
 lazy.nvim builds the renderer on installation and updates. Open a `.typ` file to start rendering.
+
+For a manual installation, run the following from the plugin directory after cloning or updating, then call `require('curtain').setup()` in your Neovim configuration:
+
+```sh
+cargo build --manifest-path service/Cargo.toml --release --locked
+```
+
+Rebuild the renderer if Curtain reports an incompatible service after updating. To diagnose missing images or startup errors, run `:checkhealth curtain` after the plugin loads. See `:help curtain-troubleshooting` for details.
 
 ## Configuration
 

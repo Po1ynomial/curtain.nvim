@@ -1,8 +1,12 @@
 *curtain.txt*      Render Typst math in Neovim                       *curtain*
 
-Curtain requires Neovim 0.13+, 'termguicolors' and a local Kitty-compatible
-terminal with Unicode placeholders and file-backed graphics. It skips tmux
-and SSH sessions.
+Curtain supports Linux and macOS. It requires Neovim 0.13+, 'termguicolors'
+and a local terminal that implements the Kitty graphics protocol (KGP) with
+Unicode placeholders and file-backed PNGs. Tested in Kitty 0.51.1 on macOS;
+other terminals with both features can work too.
+
+Run Neovim directly in the terminal. Curtain skips Windows, sessions without
+a terminal UI, and detected tmux, GNU screen, Zellij, SSH and mosh sessions.
 
 USAGE                                                         *curtain-usage*
 
@@ -24,6 +28,10 @@ without hiding surrounding text.
 
 SETUP                                                       *curtain.setup()*
 
+For manual installations, build the renderer from the plugin directory after
+installing or updating. This requires Rust 1.92+ and Cargo: >
+    cargo build --manifest-path service/Cargo.toml --release --locked
+<
 Call setup once, or set `opts` in your lazy.nvim spec instead. For example,
 to use only local packages: >lua
     require('curtain').setup({ offline = true })
@@ -66,5 +74,30 @@ LUA FUNCTIONS                                                   *curtain-api*
     require('curtain').rerender()
         Recheck dependencies and refresh all enabled buffers. This also
         retries the renderer if it failed to start.
+
+TROUBLESHOOTING                                    *curtain-troubleshooting*
+
+Run `:checkhealth curtain` to check Neovim, the terminal, the service and the
+cache directory. With lazy loading, open a Typst file first so Curtain is on
+'runtimepath' and the check uses your configured service path.
+
+Source stays visible ~
+    Check 'termguicolors' and the environment reported by |:checkhealth|.
+    Curtain waits for a graphics query before rendering. If the terminal
+    rejects the query or answers the following device attributes request
+    without a graphics reply, Curtain leaves the source visible. If neither
+    request gets a reply, Curtain tries rendering anyway.
+
+Blank images or placeholder characters ~
+    A basic KGP reply does not confirm Unicode placeholder support or access
+    to the PNG files in Neovim's cache. Try a local Kitty session without a
+    multiplexer. Use |curtain.disable()| to restore the source. To start with
+    rendering off, set `auto_attach = false`.
+
+Missing or incompatible service ~
+     Run the build command under |curtain.setup()|. If you set `service`,
+     check that it points to the rebuilt executable and has execute
+     permission. After fixing the installation, use |curtain.rerender()| to
+     retry.
 
 vim:tw=78:ts=8:noet:ft=help:norl:
