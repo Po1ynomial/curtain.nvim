@@ -355,7 +355,10 @@ function View:draw(v, doc, active, cw, ch)
   local info = vim.fn.getwininfo(v.win)[1]
   local width = math.max(1, info.width - info.textoff)
   local cell = { width = cw, height = ch }
-  local pt = math.min(4094, math.max(1, math.floor(width * self.size * cw / ch + 0.5)))
+  -- Limit the space Typst adds for numbering, not the space available
+  -- to fit and center a naturally wider formula.
+  local layout_width = math.min(width, 100)
+  local pt = math.min(4094, math.max(1, math.floor(layout_width * self.size * cw / ch + 0.5)))
   local keep = {}
   local target, full
   if cursor and not selected and doc.incomplete and contains(doc.incomplete, cursor) then

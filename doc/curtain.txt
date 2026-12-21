@@ -15,6 +15,9 @@ Inline math stays on one row and may be clipped. The preview uses extra rows
 when needed. If an edit breaks an equation, the last successful preview stays
 visible until you leave the equation or delete it.
 
+In wide windows, Curtain centers numbered equations in a 100-column area
+so the numbers stay close to the math. Wider formulas can use more space.
+
 Visual and Select modes reveal selected equations without a preview. Curtain
 leaves the source visible when it cannot render an equation or place it
 without hiding surrounding text.

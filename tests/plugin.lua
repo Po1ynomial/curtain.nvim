@@ -6,6 +6,7 @@ vim.env.XDG_CACHE_HOME = root
 vim.opt.runtimepath:prepend(vim.fn.getcwd())
 vim.o.swapfile = false
 vim.o.lines = 42
+vim.o.columns = 200
 vim.o.termguicolors = true
 vim.env.TERM = 'xterm-kitty'
 vim.env.TMUX, vim.env.SSH_TTY = nil, nil
@@ -54,7 +55,7 @@ end
 local function image(win, row)
   for _, mark in ipairs(marks(win, row)) do
     if mark[4].virt_text then
-      return mark[4].virt_text[1][1]
+      return mark[4].virt_text[1][1], mark[4].virt_text_win_col
     end
   end
 end
@@ -89,6 +90,11 @@ local function run()
   end, 'initial rendering')
   assert(vim.wo.conceallevel == 2 and vim.wo.concealcursor == 'nivc')
   assert(#marks(left, 14) == 0, 'sandwich block must remain source')
+  -- At the default density, raster rounding can cost one column.
+  local numbered, padding = image(left, 17)
+  local cols = api.nvim_strwidth(numbered)
+  assert(cols == 99 or cols == 100, 'numbering should span about 100 columns, got ' .. cols)
+  assert(padding == math.floor((vim.o.columns - cols) / 2), 'numbered display must remain centered')
   assert(table.concat(writes):find('a=t', 1, true))
   local first_job = assert(service())
   local initial = #writes
