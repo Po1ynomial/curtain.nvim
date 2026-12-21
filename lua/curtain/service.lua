@@ -3,8 +3,14 @@ local M = {}
 local plugin = vim.fs.abspath(vim.fs.dirname(debug.getinfo(1, 'S').source:sub(2)) .. '/../..')
 M.default = vim.fs.joinpath(vim.fs.normalize(plugin), 'service', 'target', 'release', 'curtain-service')
 
-function M.argv(path)
-  return { path, '--cache-dir', vim.fs.joinpath(vim.fn.stdpath('cache'), 'curtain') }
+M.configured = nil ---@type string?
+
+function M.cache_dir()
+  return vim.fs.joinpath(vim.fn.stdpath('cache'), 'curtain')
+end
+
+function M.argv(path, cache)
+  return { path, '--cache-dir', cache or M.cache_dir() }
 end
 
 function M.rebuild(path)

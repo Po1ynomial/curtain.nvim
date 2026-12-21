@@ -10,23 +10,43 @@ local M = {}
 ---@type table<integer, curtain.Probe>
 local probes = {}
 
-local function excluded()
+function M.requirement_error()
+  if vim.fn.has('nvim-0.13') == 0 then
+    return 'curtain requires Neovim 0.13+'
+  end
+  if not (api.nvim__ns_set and api.nvim_ui_send and vim.tty and vim.tty.request) then
+    return 'curtain requires nvim__ns_set, nvim_ui_send and vim.tty.request'
+  end
+end
+
+---@return string? multiplexer, string? remote
+function M.environment()
   local env = vim.env
+  local mux, remote
+  if env.TMUX then
+    mux = 'tmux'
+  elseif env.ZELLIJ or env.ZELLIJ_SESSION_NAME then
+    mux = 'Zellij'
+  elseif env.STY then
+    mux = 'GNU screen'
+  end
+  if env.MOSH_IP or env.MOSH_PORT then
+    remote = 'mosh'
+  elseif env.SSH_TTY or env.SSH_CONNECTION or env.SSH_CLIENT then
+    remote = 'SSH'
+  end
+  return mux, remote
+end
+
+local function excluded()
+  local mux, remote = M.environment()
   if vim.fn.has('win32') == 1 then
     return 'Windows is not supported'
   elseif not vim.o.termguicolors then
     return 'termguicolors is disabled'
-  elseif env.TMUX then
-    return 'Inside tmux'
-  elseif env.ZELLIJ or env.ZELLIJ_SESSION_NAME then
-    return 'Inside Zellij'
-  elseif env.STY then
-    return 'Inside GNU screen'
-  elseif env.SSH_TTY or env.SSH_CONNECTION or env.SSH_CLIENT then
-    return 'Inside SSH'
-  elseif env.MOSH_IP or env.MOSH_PORT then
-    return 'Inside mosh'
-  elseif env.TERM_PROGRAM == 'Apple_Terminal' then
+  elseif mux or remote then
+    return 'Inside ' .. (mux or remote)
+  elseif vim.env.TERM_PROGRAM == 'Apple_Terminal' then
     -- Terminal.app echoes unknown APC sequences instead of ignoring them.
     return 'Apple Terminal does not support Kitty graphics'
   end

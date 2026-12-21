@@ -81,11 +81,10 @@ end
 
 ---@param opts? curtain.Config
 function M.setup(opts)
-  assert(
-    vim.fn.has('nvim-0.13') == 1 and api.nvim__ns_set and api.nvim_ui_send,
-    'curtain requires Neovim 0.13+ with scoped namespaces and UI send'
-  )
+  local issue = terminal.requirement_error()
+  assert(not issue, issue)
   local config = configure(opts)
+  service.configured = config.service
   if session then
     session:stop()
   end

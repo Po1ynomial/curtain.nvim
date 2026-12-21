@@ -8,6 +8,7 @@ vim.o.swapfile = false
 vim.o.lines = 42
 vim.o.columns = 200
 vim.o.termguicolors = true
+---@diagnostic disable-next-line: duplicate-set-field
 require('curtain.terminal').check = function()
   return 'supported', 'Test terminal'
 end

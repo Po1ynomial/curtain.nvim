@@ -4,6 +4,7 @@ vim.opt.runtimepath:prepend(vim.fn.getcwd())
 local api = vim.api
 local root = vim.fn.tempname()
 vim.env.XDG_CACHE_HOME = root
+---@diagnostic disable-next-line: duplicate-set-field
 require('curtain.terminal').check = function()
   return 'supported', 'Test terminal'
 end

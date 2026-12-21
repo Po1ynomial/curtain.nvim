@@ -8,11 +8,13 @@ local curtain = require('curtain')
 local service = require('curtain.service')
 local binary = vim.fs.abspath(vim.env.CURTAIN_SERVICE or service.default)
 service.default = root .. '/missing'
+---@diagnostic disable-next-line: duplicate-set-field
 require('curtain.terminal').check = function()
   return 'supported', 'Test terminal'
 end
 local jobs, warnings = 0, {}
 local start = vim.fn.jobstart
+---@diagnostic disable-next-line: duplicate-set-field
 vim.fn.jobstart = function(...)
   jobs = jobs + 1
   return start(...)
