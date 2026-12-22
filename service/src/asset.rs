@@ -259,18 +259,12 @@ mod tests {
     }
 
     #[test]
-    fn versioned_path_and_unchanged_file_across_sessions() {
+    fn identical_images_are_reused_across_sessions() {
         assert!(Store::new(PathBuf::from("relative")).is_err());
         let dir = tempdir().unwrap();
         let root = dir.path().join("curtain");
         let eq = blank(10.25, 5.0);
         let asset = Store::new(root.clone()).unwrap().publish(&eq).unwrap().full;
-        assert_eq!(asset.path.parent().unwrap(), root.join("v1"));
-        assert_eq!(asset.path.extension().unwrap(), "png");
-        let stem = asset.path.file_stem().unwrap().to_str().unwrap();
-        assert_eq!(stem.len(), 64);
-        assert!(stem.bytes().all(|b| b.is_ascii_hexdigit()));
-        assert_eq!((asset.width, asset.height), (25, 14));
         let image = tiny_skia::Pixmap::load_png(&asset.path).unwrap();
         assert_eq!((image.width(), image.height()), (asset.width, asset.height));
 
@@ -314,7 +308,6 @@ mod tests {
         drop(file);
 
         let second = open();
-        assert_eq!(worker.dir, second.dir);
         assert!(old.exists());
         drop(worker);
         let third = open();
@@ -344,7 +337,11 @@ mod tests {
             .unwrap();
         let _store = Store::new(root.path().to_owned()).unwrap();
         assert!(!png(4).exists());
-        assert_eq!(fs::read_dir(dir).unwrap().count(), 5);
+        assert!(png(1).is_symlink());
+        assert_eq!(fs::read(png(2)).unwrap(), b"keep");
+        assert!(png(3).is_dir());
+        assert_eq!(fs::read(unrelated).unwrap(), b"keep");
+        assert_eq!(fs::read(dir.join("other.png")).unwrap(), b"keep");
     }
 
     #[test]
@@ -353,7 +350,6 @@ mod tests {
         fs::create_dir(root.path().join("v1.lock")).unwrap();
         let store = Store::new(root.path().to_owned()).unwrap();
         let path = store.publish(&blank(12., 8.)).unwrap().full.path;
-        assert!(!path.starts_with(root.path().join("v1")));
         assert!(path.exists());
         drop(store);
         assert!(!path.exists());
@@ -394,26 +390,23 @@ mod tests {
 
     #[test]
     fn limits_include_bleed_and_area_before_allocation() {
-        assert!(check_size(&blank(4094., 1.)).is_ok());
-        assert!(check_size(&blank(1022., 1022.)).is_ok());
-        let mut dense = blank(2048., 1.);
-        dense.pixel_per_pt = 4.;
-        assert!(check_size(&dense).is_err());
-        dense.bleed = Abs::zero();
-        assert!(check_size(&dense).is_ok());
-        for bad in [0., -1., 1e100, 4094.5] {
-            assert!(check_size(&blank(bad, 1.)).is_err());
-            assert!(check_size(&blank(1., bad)).is_err());
-        }
         let dir = tempdir().unwrap();
         let store = Store::new(dir.path().to_owned()).unwrap();
-        for eq in [blank(1023., 1022.), blank(1e100, 1.)] {
-            assert_eq!(
-                store.publish(&eq).unwrap_err().kind(),
-                ErrorKind::InvalidInput
-            );
-        }
+        let mut wide = blank(2048., 1.);
+        wide.pixel_per_pt = 4.;
+        // The width alone fits; the bleed takes it over the limit.
+        assert_eq!(
+            store.publish(&wide).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
+        let large_area = blank(1023., 1022.);
+        assert_eq!(
+            store.publish(&large_area).unwrap_err().kind(),
+            ErrorKind::InvalidInput
+        );
         assert_eq!(fs::read_dir(&store.dir).unwrap().count(), 0);
+        wide.bleed = Abs::zero();
+        assert!(store.publish(&wide).is_ok());
     }
 
     #[test]

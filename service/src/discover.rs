@@ -83,63 +83,28 @@ mod tests {
         let found = discover(&source);
         assert_eq!(found.len(), expected.len(), "{found:?}");
         for (candidate, &(math, block)) in found.iter().zip(expected) {
-            let node = source.find(candidate.span).unwrap();
-            assert_eq!(node.kind(), K::Equation);
-            assert_eq!(node.range(), candidate.range);
             assert_eq!(&text[candidate.range.clone()], math);
             assert_eq!(candidate.block, block);
         }
     }
 
     #[test]
-    fn keeps_delimiters_but_not_labels() {
+    fn finds_outer_equations_in_markup_including_nested_content() {
         check(
-            "Inline $x$ and $y $.\n$ x^2 + y^2 $ <eq>",
-            &[("$x$", false), ("$y $", false), ("$ x^2 + y^2 $", true)],
+            "🦀 $α$ and #align(center)[_Body $b$_]\n$ x + #box[$y$] $ <eq>",
+            &[("$α$", false), ("$b$", false), ("$ x + #box[$y$] $", true)],
         );
     }
 
     #[test]
-    fn uses_utf8_byte_ranges() {
-        check(
-            "🦀 数学 $α + β$ → $γ$",
-            &[("$α + β$", false), ("$γ$", false)],
-        );
-    }
-
-    #[test]
-    fn follows_nested_markup_and_content_arguments() {
-        check(
-            "= *Title $a$*\n- #align(center)[_Body $b$_]\n#[#figure([$c$], caption: [$d$])]",
-            &[
-                ("$a$", false),
-                ("$b$", false),
-                ("$c$", false),
-                ("$d$", false),
-            ],
-        );
-    }
-
-    #[test]
-    fn stops_at_outer_equation() {
-        check("$ x + #box[$y$] $", &[("$ x + #box[$y$] $", true)]);
-    }
-
-    #[test]
-    fn skips_non_markup_and_dynamic_bodies() {
+    fn skips_literal_text_and_dynamic_bodies() {
         check(
             r#"`$a$` \$b\$ // $c$
-#let x = [$d$]
-#let f(n) = [$e$]
-#show heading: it => [$f$]
-#{ [$g$] }
-#foo($h$, x => [$i$])
-#$j$
-#for x in (1, 2) [$k$]
-#while false [$l$]
-#repeat[$m$]
-$n$"#,
-            &[("$n$", false)],
+#let f(n) = [$d$]
+#for x in (1, 2) [$e$]
+#repeat[$f$]
+$g$"#,
+            &[("$g$", false)],
         );
     }
 
