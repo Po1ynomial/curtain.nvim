@@ -63,4 +63,20 @@ e.run(function()
   e.wait(function()
     return e.screen():find('Bottom [img]', 1, true)
   end, 'scrolled viewport')
+
+  e.setup({ recovery = 'best_effort' })
+  e.document({ 'Start', '$Au$ $x$ $Av$', '$x^$ $y$ $Aw$', '$z$' })
+  e.expect('Start|$Au$ [img] $Av$|$x^$ [img] $Aw$|[img]')
+
+  -- While the last equation is unfinished, earlier images must still update.
+  e.document({ '#let k = 42', '#missing', '$#k$' })
+  local before = e.expect('#let k = 42|#missing|[img]')[1].png
+  api.nvim_buf_set_lines(0, -1, -1, false, { '$x' })
+  api.nvim_buf_set_lines(0, 0, 1, false, { '#let k = 99' })
+  e.wait(function()
+    local screen, images = e.screen()
+    return screen == '#let k = 99|#missing|[img]|$x' and images[1].png ~= before
+  end, 'recovered equation follows binding edits')
+  api.nvim_buf_set_lines(0, -2, -1, false, { '$x$' })
+  e.expect('#let k = 99|#missing|[img]|[img]')
 end)

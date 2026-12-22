@@ -63,4 +63,18 @@ e.run(function(curtain)
   local width = e.expect('Size|[img]')[1].width
   e.setup({ size_pt = 18 })
   assert(e.expect('Size|[img]')[1].width < width)
+
+  -- Identical source can use different recovery policies in two buffers.
+  e.setup({
+    recovery = function(_, path)
+      return path and 'strict' or 'best_effort'
+    end,
+  })
+  local broken = { 'Start', '$x$', '#missing', '$y$' }
+  e.document(broken, sub .. '/example.typ')
+  local strict = api.nvim_get_current_win()
+  vim.cmd.vsplit()
+  e.document(broken)
+  e.expect('Start|[img]|#missing|[img]')
+  e.expect('Start|[img]|#missing|$y$', strict)
 end)

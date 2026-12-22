@@ -4,10 +4,13 @@ local service = require('curtain.service')
 local terminal = require('curtain.terminal')
 local M = {}
 
+---@alias curtain.Recovery 'strict'|'best_effort'
+
 ---@class curtain.Config
 ---@field service? string Path to the local curtain-service executable
 ---@field auto_attach? boolean
 ---@field offline? boolean Disable package downloads
+---@field recovery? curtain.Recovery|(fun(buf:integer, path:string?):curtain.Recovery) Resolved at attachment; path is nil for virtual buffers
 ---@field inputs? table<string,string> String-valued sys.inputs
 ---@field root? fun(buf:integer, path:string?):string? Resolve absolute project root; path is nil for virtual buffers
 ---@field size_pt? integer Editor math baseline in points (default 11)
@@ -56,11 +59,15 @@ local function configure(opts)
   local config = vim.tbl_extend('force', {
     auto_attach = true,
     offline = false,
+    recovery = 'strict',
     inputs = vim.empty_dict(),
     service = service.default,
   }, opts or {})
   vim.validate('auto_attach', config.auto_attach, 'boolean')
   vim.validate('offline', config.offline, 'boolean')
+  vim.validate('recovery', config.recovery, function(value)
+    return value == 'strict' or value == 'best_effort' or type(value) == 'function'
+  end, 'strict, best_effort or a function')
   vim.validate('inputs', config.inputs, 'table')
   vim.validate('service', config.service, 'string')
   vim.validate('root', config.root, 'function', true)

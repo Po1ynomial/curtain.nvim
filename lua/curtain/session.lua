@@ -23,6 +23,7 @@ local View = require('curtain.view')
 ---@field buf integer
 ---@field path? string Absent for virtual documents
 ---@field root string
+---@field recovery curtain.Recovery
 ---@field revision integer
 ---@field splice? curtain.Splice|false Single-line byte edit, or false for a batch
 ---@field generation? integer
@@ -108,7 +109,12 @@ function Session:open(doc)
     root = doc.root,
     text = text(doc.buf),
     revision = doc.revision,
-    settings = { offline = self.config.offline, foreground = foreground(), inputs = self.config.inputs },
+    settings = {
+      offline = self.config.offline,
+      foreground = foreground(),
+      inputs = self.config.inputs,
+      recovery = doc.recovery == 'best_effort' and 'best_effort' or nil,
+    },
   })
 end
 
@@ -290,6 +296,11 @@ function Session:attach(buf)
   if not root then
     root = path and (vim.fs.root(path, { 'typst.toml', '.git' }) or vim.fs.dirname(path)) or vim.fn.getcwd()
   end
+  local recovery = self.config.recovery
+  if type(recovery) == 'function' then
+    recovery = recovery(buf, path)
+    assert(recovery == 'strict' or recovery == 'best_effort', 'curtain: recovery must return strict or best_effort')
+  end
   self.serial = self.serial + 1
   local doc = {
     buf = buf,
@@ -297,6 +308,7 @@ function Session:attach(buf)
     revision = 1,
     path = path,
     root = vim.fs.normalize(root, { expand_env = false }),
+    recovery = recovery,
     assets = {},
     renders = {},
     wanted = {},
