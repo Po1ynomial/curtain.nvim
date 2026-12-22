@@ -2,7 +2,30 @@ local e = dofile('tests/helpers/editor.lua')
 local api = vim.api
 
 e.run(function()
+  -- An earlier ModeChanged handler can redraw and wait for input. Inspect
+  -- the grid before it returns, without forcing a redraw via e.screen().
+  local cell
+  api.nvim_create_autocmd('ModeChanged', {
+    pattern = 'n:V',
+    once = true,
+    callback = function()
+      api.nvim__redraw({ valid = true, flush = true })
+      vim.schedule(function()
+        cell = api.nvim__inspect_cell(1, 0, 2)[1]
+      end)
+      vim.wait(1000, function()
+        return cell ~= nil
+      end)
+    end,
+  })
   e.setup()
+  e.document({ 'a $x$' })
+  e.expect('a [img]')
+  vim.cmd('normal! V')
+  assert(cell == '$', 'selection must reveal source while an earlier autocmd waits')
+  vim.cmd('normal! ' .. vim.keycode('<Esc>'))
+  e.expect('a [img]')
+
   e.document({ 'Start', 'β $mat(a,b;c,d;e,f)$ tail', 'Before $', 'x + y', '$ <eq>', 'a $ x $ b', 'End' })
   local plain = 'Start|β [img] tail|Before|[img]|<eq>|a $ x $ b|End'
   e.expect(plain)

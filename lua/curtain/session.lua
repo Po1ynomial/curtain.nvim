@@ -444,6 +444,11 @@ function Session:schedule()
   vim.schedule(function()
     if self.scheduled then
       self:present()
+      -- An autocmd waiting for input can run scheduled work without
+      -- returning to Neovim's normal redraw cycle.
+      if vim.fn.state('x') ~= '' then
+        api.nvim__redraw({ flush = true })
+      end
     end
   end)
 end
