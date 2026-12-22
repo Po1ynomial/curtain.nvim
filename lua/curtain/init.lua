@@ -130,10 +130,12 @@ function M.setup(opts)
       sync(buf)
     end
   end
-  on('BufFilePost', reopen)
+  -- First :write names an unnamed buffer via BufWipeout/BufNew instead of
+  -- BufFilePost. Reopen with the new path, but keep overrides until unload.
+  on({ 'BufFilePost', 'BufNew' }, reopen)
   -- Plugins can set 'buftype' after FileType has already attached the buffer.
   api.nvim_create_autocmd('OptionSet', { group = group, pattern = 'buftype', callback = reopen })
-  on({ 'BufUnload', 'BufWipeout' }, function(ev)
+  on('BufUnload', function(ev)
     s:detach(ev.buf)
     overrides[ev.buf] = nil
   end)

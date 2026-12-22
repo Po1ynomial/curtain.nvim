@@ -10,6 +10,36 @@ local source = { '#import "/defs.typ": k', '$#k$' }
 local rendered = source[1] .. '|[img]'
 
 e.run(function(curtain)
+  -- First :write changes document identity but preserves a manual enable.
+  local paths = {}
+  local function record_path(_, path)
+    paths[#paths + 1] = path or ''
+  end
+  e.setup({ auto_attach = false, root = record_path })
+  local draft = e.document({ 'Draft', '$x$' })
+  curtain.enable()
+  e.expect('Draft|[img]')
+  vim.cmd('silent write ' .. vim.fn.fnameescape(sub .. '/draft.typ'))
+  assert(#paths == 2 and paths[1] == '' and paths[2] == api.nvim_buf_get_name(draft))
+  e.expect('Draft|[img]')
+  vim.cmd('silent write')
+  vim.cmd('silent write ' .. vim.fn.fnameescape(sub .. '/copy.typ'))
+  assert(#paths == 2, 'ordinary writes and copies must not reopen the document')
+  api.nvim_buf_set_lines(draft, 0, -1, false, source)
+  e.expect(rendered)
+  api.nvim_buf_delete(draft, { force = true })
+
+  -- A manual disable must survive the rename even on the next BufEnter.
+  paths = {}
+  e.setup({ root = record_path })
+  local disabled = e.document({ 'Disabled', '$x$' })
+  curtain.disable()
+  vim.cmd('silent write ' .. vim.fn.fnameescape(sub .. '/disabled.typ'))
+  vim.cmd.enew()
+  api.nvim_set_current_buf(disabled)
+  assert(#paths == 1, 'first write lost the manual disable')
+  api.nvim_buf_delete(disabled, { force = true })
+
   -- The outer Typst root takes precedence over a nearer Git repository.
   e.setup({ auto_attach = false })
   local manual = e.document({ 'Manual', '$a$' })
