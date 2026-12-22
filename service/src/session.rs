@@ -139,7 +139,7 @@ impl Entry {
         // even then: a new width may take a different layout branch and read
         // a previously unseen file. Keep tracking dependencies of cached hits.
         if let Some(snapshot) = self.state.snapshot.take() {
-            if snapshot.document().is_err() {
+            if !snapshot.complete() {
                 return true;
             }
             self.state

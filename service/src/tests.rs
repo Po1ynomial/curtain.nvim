@@ -296,3 +296,19 @@ fn no_arbitrary_capture_for_reused_or_replaced_content() {
         assert!(snapshot.layout(0, 240., 11.).unwrap().is_none(), "{source}");
     }
 }
+
+#[test]
+fn recovery_policies_render_valid_documents_identically() {
+    use crate::{Compiler, Recovery, discover::discover};
+
+    let world = fixture();
+    let compiler = Compiler::default();
+    let render = |policy| compiler.compile(world.clone(), discover(world.source_file()), policy);
+    let strict = render(Recovery::Strict);
+    let best_effort = render(Recovery::BestEffort);
+    for i in 0..strict.candidates().len() {
+        let a = layout(&strict, i).rasterize();
+        let b = layout(&best_effort, i).rasterize();
+        assert!(a == b, "different rendering for equation {i}");
+    }
+}

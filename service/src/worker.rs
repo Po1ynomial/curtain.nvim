@@ -5,16 +5,19 @@ use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use curtain_service::Snapshot;
 use curtain_service::asset::Store;
 use curtain_service::discover::Candidate;
 use curtain_service::world::{Environment, Project};
+use curtain_service::{Compiler, Snapshot};
 use typst::syntax::Source;
 
 use crate::protocol::{Key, Outcome, Settings, Stamp};
 
 #[derive(Default, Clone)]
-pub struct Resources(Arc<OnceLock<Environment>>);
+pub struct Resources {
+    env: Arc<OnceLock<Environment>>,
+    compiler: Arc<Compiler>,
+}
 
 pub struct Compile {
     pub resources: Resources,
@@ -56,11 +59,13 @@ impl Task {
                     overlays,
                     candidates,
                 } = *input;
-                let env = resources.0.get_or_init(|| {
+                let env = resources.env.get_or_init(|| {
                     Environment::new(settings.inputs, !settings.offline, settings.foreground)
                 });
                 let project = Project::new(source, root, overlays, env);
-                let snapshot = Snapshot::compile_indexed(project, candidates);
+                let snapshot = resources
+                    .compiler
+                    .compile(project, candidates, settings.recovery);
                 // Each cold generation can retain an entire paged document.
                 // Keep hot entries and enough history for both worker lanes,
                 // not dozens of obsolete layouts during continuous edits.

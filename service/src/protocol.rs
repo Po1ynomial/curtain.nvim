@@ -5,7 +5,7 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 
 use curtain_service::{
-    Origin,
+    Origin, Recovery,
     asset::Asset,
     document::{Incomplete, Object},
 };
@@ -75,6 +75,7 @@ pub enum Command {
 pub struct Settings {
     pub inputs: BTreeMap<String, String>,
     pub offline: bool,
+    pub recovery: Recovery,
     pub foreground: [u8; 3],
 }
 

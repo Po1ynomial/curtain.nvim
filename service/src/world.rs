@@ -172,6 +172,16 @@ impl Project {
         &self.main
     }
 
+    /// Only the main source differs. Keep all file reads, overlays, dependency
+    /// tracking and the clock shared across recovery attempts.
+    pub(crate) fn with_main(&self, main: Source) -> Self {
+        debug_assert_eq!(self.main.id(), main.id());
+        Self {
+            main,
+            ..self.clone()
+        }
+    }
+
     /// Control group for measuring whether the capture rule changes output.
     #[cfg(test)]
     pub(crate) fn uninstrumented(&self) -> Self {

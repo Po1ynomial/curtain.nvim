@@ -3,6 +3,7 @@ pub mod asset;
 mod capture;
 pub mod discover;
 pub mod document;
+mod recovery;
 mod trace;
 pub mod world;
 
@@ -11,6 +12,7 @@ mod tests;
 
 use std::collections::HashMap;
 use std::num::NonZeroU16;
+use std::sync::Mutex;
 
 use comemo::Track;
 use typst::World;
@@ -21,7 +23,7 @@ use typst::introspection::{EmptyIntrospector, Introspector, Locator, LocatorLink
 use typst::layout::{Abs, Axes, FixedAlignment, Frame, Length, Region, Sides, Size};
 use typst::math::EquationElem;
 use typst::model::ParElem;
-use typst::syntax::Span;
+use typst::syntax::{Source, Span};
 use typst::text::{BottomEdge, BottomEdgeMetric, TextElem, TextSize, TopEdge, TopEdgeMetric};
 use typst::utils::{Protected, Scalar};
 use typst_layout::{Page, PagedDocument};
@@ -37,12 +39,22 @@ pub struct Snapshot {
     candidates: Vec<Candidate>,
     document: SourceResult<PagedDocument>,
     captures: HashMap<Span, Option<Capture>>,
+    recovered: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Recovery {
+    #[default]
+    Strict,
+    BestEffort,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Origin {
     Document,
+    Recovered,
     Trace,
 }
 
@@ -71,21 +83,57 @@ struct LayoutInput<'a> {
     origin: Origin,
 }
 
+/// Per-buffer incremental parser state. No diagnostic or render decisions
+/// are shared between revisions.
+#[derive(Default)]
+pub struct Compiler {
+    probe: Mutex<Option<Source>>,
+}
+
+impl Compiler {
+    /// `candidates` must come from the same source revision as `world`.
+    pub fn compile(
+        &self,
+        world: Project,
+        candidates: Vec<Candidate>,
+        recovery: Recovery,
+    ) -> Snapshot {
+        match recovery {
+            Recovery::Strict => Snapshot::compile_indexed(world, candidates),
+            Recovery::BestEffort => recovery::compile(self, world, candidates),
+        }
+    }
+}
+
 impl Snapshot {
     pub fn compile(world: &Project) -> Self {
         Self::compile_indexed(world.clone(), discover(world.source_file()))
     }
 
-    /// `candidates` must come from the same source revision as `world`.
     pub fn compile_indexed(world: Project, candidates: Vec<Candidate>) -> Self {
         let document = typst::compile::<PagedDocument>(&world).output;
+        Self::new(world, candidates, document, false)
+    }
+
+    fn new(
+        world: Project,
+        candidates: Vec<Candidate>,
+        document: SourceResult<PagedDocument>,
+        recovered: bool,
+    ) -> Self {
         let captures = document.as_ref().map(capture::collect).unwrap_or_default();
         Self {
             world,
             candidates,
             document,
             captures,
+            recovered,
         }
+    }
+
+    /// Failed and repaired documents may have missed a dependency.
+    pub fn complete(&self) -> bool {
+        self.document.is_ok() && !self.recovered
     }
 
     pub fn dependencies(&self) -> Vec<std::path::PathBuf> {
@@ -121,7 +169,11 @@ impl Snapshot {
                     // resolve nested page-sensitive numbering against page 1.
                     measurement: Some(LocatorLink::measure(capture.location, span)),
                     numbered,
-                    origin: Origin::Document,
+                    origin: if self.recovered {
+                        Origin::Recovered
+                    } else {
+                        Origin::Document
+                    },
                 })
             }
             Err(_) => {
