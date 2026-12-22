@@ -9,7 +9,7 @@ local M = {}
 ---@field auto_attach? boolean
 ---@field offline? boolean Disable package downloads
 ---@field inputs? table<string,string> String-valued sys.inputs
----@field root? fun(buf:integer, path:string):string? Resolve absolute project root
+---@field root? fun(buf:integer, path:string?):string? Resolve absolute project root; path is nil for virtual buffers
 ---@field size_pt? integer Editor math baseline in points (default 11)
 
 local provider = api.nvim_create_namespace('curtain.redraw')
@@ -18,10 +18,7 @@ local overrides = {}
 local available = false
 
 local function eligible(buf)
-  return api.nvim_buf_is_loaded(buf)
-    and vim.bo[buf].buftype == ''
-    and vim.bo[buf].filetype == 'typst'
-    and not api.nvim_buf_get_name(buf):match('^%a[%w+.-]*://')
+  return api.nvim_buf_is_loaded(buf) and vim.bo[buf].filetype == 'typst'
 end
 
 local function current(buf)
@@ -119,12 +116,16 @@ function M.setup(opts)
     sync(ev.buf)
     s:schedule()
   end)
-  on('BufFilePost', function(ev)
-    if s.docs[ev.buf] then
-      s:detach(ev.buf)
-      sync(ev.buf)
+  local function reopen(ev)
+    local buf = current(ev.buf)
+    if s.docs[buf] then
+      s:detach(buf)
+      sync(buf)
     end
-  end)
+  end
+  on('BufFilePost', reopen)
+  -- Plugins can set 'buftype' after FileType has already attached the buffer.
+  api.nvim_create_autocmd('OptionSet', { group = group, pattern = 'buftype', callback = reopen })
   on({ 'BufUnload', 'BufWipeout' }, function(ev)
     s:detach(ev.buf)
     overrides[ev.buf] = nil

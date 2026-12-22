@@ -72,6 +72,39 @@ local function preview(win, row)
   end
 end
 
+local function virtual_buffers(config)
+  local paths = {}
+  curtain.setup(vim.tbl_extend('force', config, {
+    root = function(buf, path)
+      paths[buf] = path or false
+    end,
+  }))
+  local win = api.nvim_get_current_win()
+  for _, case in ipairs({ { '', '' }, { 'notes', 'nofile' }, { 'draft://paper', '' }, { 'custom', 'acwrite' } }) do
+    local buf = api.nvim_create_buf(false, false)
+    vim.bo[buf].buftype = case[2]
+    if case[1] ~= '' then
+      api.nvim_buf_set_name(buf, case[1])
+    end
+    api.nvim_buf_set_lines(buf, 0, -1, false, { '#let src = read("tests/fixtures/math.typ")', '$x$' })
+    api.nvim_win_set_buf(win, buf)
+    curtain.enable(buf)
+    assert(paths[buf] == nil, 'must not attach before filetype is typst')
+    vim.bo[buf].filetype = 'typst'
+    assert(paths[buf] == false, 'virtual document must not have a filesystem path')
+    wait(function()
+      return image(win, 1)
+    end, 'virtual document: ' .. case[1])
+    if case[2] == 'nofile' then
+      vim.bo[buf].buftype = ''
+      assert(paths[buf] == api.nvim_buf_get_name(buf), 'normal buffer should regain its file path')
+      vim.bo[buf].buftype = 'nofile'
+      assert(paths[buf] == false, 'late buftype change should remove the path')
+    end
+    api.nvim_buf_delete(buf, { force = true })
+  end
+end
+
 local function run()
   local config = { offline = true, service = vim.env.CURTAIN_SERVICE }
   curtain.setup(config)
@@ -209,6 +242,7 @@ local function run()
     return image(right, 82) and not image(right, 1)
   end, 'scrolled viewport')
   curtain.disable()
+  virtual_buffers(config)
   assert(#errors == 0, table.concat(errors, '\n'))
 end
 

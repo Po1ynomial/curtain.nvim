@@ -21,7 +21,7 @@ local View = require('curtain.view')
 ---@class curtain.Document
 ---@field id integer
 ---@field buf integer
----@field path string
+---@field path? string Absent for virtual documents
 ---@field root string
 ---@field revision integer
 ---@field splice? curtain.Splice|false Single-line byte edit, or false for a batch
@@ -281,14 +281,15 @@ function Session:attach(buf)
   if self.docs[buf] or self.stopped then
     return
   end
-  local path = api.nvim_buf_get_name(buf)
-  if path == '' then
-    path = vim.fs.joinpath(vim.fn.getcwd(), '.curtain-' .. buf .. '.typ')
+  local name = api.nvim_buf_get_name(buf)
+  local path
+  if vim.bo[buf].buftype == '' and name ~= '' and not name:match('^%a[%w+.-]*://') then
+    path = vim.fs.normalize(name, { expand_env = false })
   end
-  path = vim.fs.normalize(path, { expand_env = false })
   local root = self.config.root and self.config.root(buf, path)
-    or vim.fs.root(path, { 'typst.toml', '.git' })
-    or vim.fs.dirname(path)
+  if not root then
+    root = path and (vim.fs.root(path, { 'typst.toml', '.git' }) or vim.fs.dirname(path)) or vim.fn.getcwd()
+  end
   self.serial = self.serial + 1
   local doc = {
     buf = buf,
