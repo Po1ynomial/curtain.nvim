@@ -12,8 +12,8 @@ USAGE                                                         *curtain-usage*
 
 Open a Typst buffer. Move the cursor anywhere inside an equation, including
 either $ delimiter, to reveal its source. A live preview appears above or
-below it. Move away to restore the rendered equation. Other splits keep
-their own view.
+below it. Move away to restore the rendered equation. Other splits keep their
+own view. Any loaded buffer with 'filetype' set to `typst` is accepted.
 
 Inline math stays on one row and may be clipped. The preview uses extra rows
 when needed. If an edit breaks an equation, the last successful preview stays
@@ -50,10 +50,12 @@ Omit the options table to use these defaults:
     inputs        Table of string keys and values for Typst's `sys.inputs`.
                   Default: {}.
 
-    root          Function taking a buffer number and absolute file path.
-                  Return an absolute project root or nil for the default.
-                  Curtain looks for typst.toml, then .git, then uses the
-                  file's directory.
+    root          Function taking a buffer number and an absolute file path
+                  (nil for virtual documents). Return an absolute project
+                  root or nil for the default. For files, Curtain looks for
+                  typst.toml, then .git, then uses the file's directory.
+                  Virtual documents default to the current working directory
+                  at attachment time.
 
     service       Path to the curtain-service executable. Defaults to
                   service/target/release/curtain-service in the plugin.
