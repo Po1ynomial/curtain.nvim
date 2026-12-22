@@ -240,6 +240,50 @@ local function first_visible(objects, row)
   return lo
 end
 
+-- Keep two default wheel steps of block layout on either side of the window.
+-- A block can conceal all but one source row, so charge it only one row of
+-- the margin. Inline images don't need offscreen placements.
+local OVERSCAN = 6
+
+local function candidates(objects, info)
+  local top, bottom = info.topline - 1, info.botline
+  -- The previous row's virtual continuation can still be on screen.
+  local block_top = top - (vim.fn.winsaveview().topfill > 0 and 1 or 0)
+  local i = first_visible(objects, block_top)
+  local first, stop = block_top - OVERSCAN, bottom + OVERSCAN
+  while i > 1 do
+    local obj = objects[i - 1]
+    local a, b = obj.extent.start.row, obj.extent['end'].row
+    if b < first then
+      break
+    end
+    if obj.kind == 'block' then
+      first = first - (b - a)
+    end
+    i = i - 1
+  end
+
+  return function()
+    while i <= #objects do
+      local obj = objects[i]
+      local a, b = obj.extent.start.row, obj.extent['end'].row
+      if a >= stop then
+        return
+      end
+      i = i + 1
+      local block = obj.kind == 'block'
+      if a < bottom and b >= (block and block_top or top) then
+        return obj, 'visible'
+      elseif block then
+        if a >= bottom then
+          stop = stop + (b - a)
+        end
+        return obj, 'prefetch'
+      end
+    end
+  end
+end
+
 local function folded(first, last)
   if not vim.wo.foldenable then
     return false
@@ -266,21 +310,22 @@ function View.key(item)
   }, ':')
 end
 
+local priorities = { preview = 1, visible = 2, prefetch = 3 }
+
 ---@param doc curtain.Document
 ---@param obj curtain.Object
 ---@param width integer
 ---@param size integer
 ---@param cell {width:integer,height:integer}
----@param inside boolean
+---@param priority 'preview'|'visible'|'prefetch'
 ---@return string
-local function want(doc, obj, width, size, cell, inside)
-  -- One key per geometry. Another split must not demote the active preview.
+local function want(doc, obj, width, size, cell, priority)
+  -- Splits share one key per geometry. Keep the most urgent request.
   local item = { object = obj.id, width_pt = obj.kind == 'inline' and 1 or width, size_pt = size, cell = cell }
   local key = View.key(item)
-  if inside then
-    item.priority = 'preview'
-  end
-  if inside or not doc.wanted[key] then
+  local previous = doc.wanted[key]
+  if not previous or priorities[priority] < priorities[previous.priority] then
+    item.priority = priority
     doc.wanted[key] = item
   end
   return key
@@ -411,16 +456,11 @@ function View:draw(v, doc, active, cw, ch)
       target, full = extent, last.asset
     end
   end
-  for i = first_visible(doc.objects, info.topline - 1), #doc.objects do
-    local obj = doc.objects[i]
-    local a, b = obj.extent.start, obj.extent['end']
-    if a.row >= info.botline then
-      break
-    end
-    if not folded(a.row, b.row) then
+  for obj, priority in candidates(doc.objects, info) do
+    if not folded(obj.extent.start.row, obj.extent['end'].row) then
       -- Preview also works where the surrounding text precludes concealment.
       if cursor and not selected and contains(obj.extent, cursor) then
-        local key = want(doc, obj, pt, self.size, cell, true)
+        local key = want(doc, obj, pt, self.size, cell, 'preview')
         -- Even if an inactive split already shows the same one-row crop,
         -- a new full image must redraw the preview.
         doc.showing[key] = false
@@ -428,7 +468,7 @@ function View:draw(v, doc, active, cw, ch)
       else
         local plan = plan_for(v.buf, obj.kind, obj.extent, cursor)
         if plan then
-          local key = want(doc, obj, pt, self.size, cell, false)
+          local key = want(doc, obj, pt, self.size, cell, priority)
           if not (selected and selected(obj.extent)) then
             local asset = placement_asset(doc, v.placed[obj.id], key)
             if asset then
