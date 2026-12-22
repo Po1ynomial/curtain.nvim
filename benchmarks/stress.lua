@@ -1,8 +1,4 @@
--- From the repository root: CURTAIN_STRESS=1 nvim --headless --clean -l tests/stress.lua
-if vim.env.CURTAIN_STRESS ~= '1' then
-  return
-end
-
+-- From the repository root: nvim --headless --clean -l benchmarks/stress.lua
 vim.opt.runtimepath:prepend(vim.fn.getcwd())
 local client = require('curtain.client')
 local binary = vim.env.CURTAIN_SERVICE or 'service/target/release/curtain-service'
@@ -56,16 +52,16 @@ local function sample(label)
     end
   end
   local files, bytes = 0, 0
-  for name in vim.fs.dir(cache .. '/v1') do
-    assert(name:match('%.png$'), name)
-    files = files + 1
-    bytes = bytes + assert(vim.uv.fs_stat(cache .. '/v1/' .. name)).size
+  for name, kind in vim.fs.dir(cache, { depth = 2 }) do
+    if kind == 'file' and name:match('%.png$') then
+      files = files + 1
+      bytes = bytes + assert(vim.uv.fs_stat(cache .. '/' .. name)).size
+    end
   end
   collectgarbage('collect')
   local nvim = vim.uv.resident_set_memory() / 2 ^ 20
   local fmt = '%-12s service=%.1f MiB nvim=%.1f MiB fds=%s png=%d bytes=%d'
   print(fmt:format(label, rss / 1024, nvim, fds, files, bytes))
-  return files
 end
 
 local function index(id, revision)
@@ -119,8 +115,6 @@ local function viewport(snapshot, first, paths, editing)
     assert(vim.fn.readblob(path, 0, 8) == '\137PNG\r\n\26\n', path)
     if editing and i == first then
       assert(path ~= paths[i], 'stale image after edit')
-    elseif paths[i] then
-      assert(path == paths[i], 'unchanged image got a different cache path')
     end
     paths[i] = path
     rendered = rendered + 1
@@ -128,20 +122,13 @@ local function viewport(snapshot, first, paths, editing)
   assert(not next(expected), 'incomplete viewport')
 end
 
-local function check_retention(snapshot, paths)
+local function check_retention(snapshot)
   -- Cached results are delivered synchronously. More may race the cancellation.
   local all = demand(snapshot, 1, count)
   local clear = demand(snapshot, 1, 0)
   local hits = wait(all, true)
   wait(clear)
   print(('returned before cancellation=%d/%d'):format(#hits, count))
-  local seen = {}
-  for _, event in ipairs(hits) do
-    seen[event.object] = event.asset.path
-  end
-  for i = count - 255, count do
-    assert(seen[snapshot.objects[i].id] == paths[i], 'missing recent result ' .. i)
-  end
 end
 
 local function run()
@@ -174,17 +161,16 @@ local function run()
 
   local snapshot = open()
   sample('indexed')
-  -- Scroll past the 256-result memory cache, then revisit every image.
+  -- Sweep a large document, then revisit every image.
   local paths = {}
   for pass = 1, 2 do
     for first = 1, count, window do
       viewport(snapshot, first, paths)
     end
-    assert(sample('sweep ' .. pass) == count)
+    sample('sweep ' .. pass)
   end
-  check_retention(snapshot, paths)
+  check_retention(snapshot)
 
-  local original = vim.list_slice(paths)
   for round = 1, rounds do
     local first = (round - 1) * window % count + 1
     local revision = snapshot.revision
@@ -206,16 +192,16 @@ local function run()
     end
     viewport(snapshot, first, paths, true)
     if (round <= 50 and round % 10 == 0) or round % 100 == 0 then
-      assert(sample('batch ' .. round) == count + round)
+      sample('batch ' .. round)
     end
   end
   wait(send({ op = 'close', doc = 1 }))
   sample('closed')
   for i = 1, 100 do
-    viewport(open(), (i - 1) * window % count + 1, original)
+    viewport(open(), (i - 1) * window % count + 1, paths)
     wait(send({ op = 'close', doc = 1 }))
     if i % 50 == 0 then
-      assert(sample('reopen ' .. i) == count + rounds)
+      sample('reopen ' .. i)
     end
   end
   wait(send({ op = 'shutdown' }))

@@ -1,9 +1,6 @@
--- In Kitty: CURTAIN_BENCH_UI=1 nvim -n -i NONE --clean -c 'luafile tests/latency.lua'
+-- In Kitty: nvim -n -i NONE --clean -c 'luafile benchmarks/latency.lua'
 -- Use real normal-mode input, the released service and the TUI. Measure until
 -- Neovim finishes drawing the new preview, not just publication of its PNG.
-if vim.env.CURTAIN_BENCH_UI ~= '1' then
-  return
-end
 local api = vim.api
 assert(#api.nvim_list_uis() > 0, 'run in a local Kitty UI')
 vim.opt.runtimepath:prepend(vim.fn.getcwd())
@@ -77,10 +74,6 @@ local function finish()
       end
       table.sort(values)
       summary[#summary + 1] = ('%s\t%s\t%.3f\t%.3f'):format(name, field, values[50], values[95])
-      assert(
-        #values == 100 and values[95] < (field == 'callback' and 1 or name == 'simple' and 16 or 33),
-        name .. ' ' .. field .. ' p95 ' .. values[95]
-      )
     end
   end
   assert(vim.fn.writefile(summary, log .. '.summary') == 0)

@@ -5,4 +5,4 @@ test:
 
 fmt:
     cargo fmt --manifest-path service/Cargo.toml --all
-    stylua lua tests
+    stylua lua tests benchmarks
