@@ -1,5 +1,5 @@
 -- Run from the repository root: nvim --headless --clean -l tests/client.lua
-local ready = '{"v":2,"event":"ready","id":null}\n'
+local ready = '{"v":3,"event":"ready","id":null}\n'
 
 -- Run this script as a child for wire behavior the real service won't produce.
 if arg[1] == 'emit' then
@@ -15,14 +15,14 @@ elseif arg[1] == 'split' then
   io.stdout:flush()
   local first = vim.json.decode(assert(io.read('*l')))
   local second = vim.json.decode(assert(io.read('*l')))
-  local done = ('{"v":2,"event":"done","status":"cancelled","id":%d}\n'):format(first.id)
-  io.stdout:write(('2,"event":"done","status":"ok","id":%d}\n'):format(second.id), done, done)
+  local done = ('{"v":3,"event":"done","status":"cancelled","id":%d}\n'):format(first.id)
+  io.stdout:write(('3,"event":"done","status":"ok","id":%d}\n'):format(second.id), done, done)
   return
 elseif arg[1] == 'stop' then
-  io.stdout:write(ready, '{"v":2,"id":null,"event":"objects","doc":1,"revision":1,"generation":1,"objects":[]}\n')
+  io.stdout:write(ready, '{"v":3,"id":null,"event":"objects","doc":1,"revision":1,"generation":1,"objects":[]}\n')
   io.stdout:flush()
   local request = vim.json.decode(assert(io.read('*l')))
-  assert(request.op == 'shutdown' and request.v == 2 and type(request.id) == 'number')
+  assert(request.op == 'shutdown' and request.v == 3 and type(request.id) == 'number')
   assert(io.read('*l') == nil)
   vim.fn.writefile({ 'closed' }, arg[2])
   return
@@ -69,7 +69,7 @@ local function receive(name, id)
   )
   local event = table.remove(events, 1)
   assert(event, failures[1])
-  assert(event.v == 2 and event.event == name and event.id == (id or vim.NIL), vim.inspect(event))
+  assert(event.v == 3 and event.event == name and event.id == (id or vim.NIL), vim.inspect(event))
   return event
 end
 
@@ -208,11 +208,11 @@ local function lifecycle()
   start(peer('emit', ready .. '{'))
   receive('ready')
   finished('Truncated')
-  for _, version in ipairs({ 1, 3 }) do
+  for _, version in ipairs({ 2, 4 }) do
     start(peer('emit', ('{"v":%d,"id":null,"event":"ready"}\n'):format(version)))
-    finished('expected v2, got v' .. version)
+    finished('expected v3, got v' .. version)
   end
-  for _, line in ipairs({ 'not json', '[]', '{"id":null,"event":"ready"}', '{"v":2,"event":"done"}' }) do
+  for _, line in ipairs({ 'not json', '[]', '{"id":null,"event":"ready"}', '{"v":3,"event":"done"}' }) do
     start(peer('emit', line .. '\n' .. ready))
     finished('Malformed')
   end

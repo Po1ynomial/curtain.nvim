@@ -52,7 +52,7 @@ local function run()
   assert(vim.wait(5000, function()
     return #warnings == 3
   end, 5))
-  assert(warnings[3]:find('expected v2, got v1') and warnings[3]:find('Rebuild'), warnings[3])
+  assert(warnings[3]:find('expected v3, got v1') and warnings[3]:find('Rebuild'), warnings[3])
   api.nvim_exec_autocmds('FocusGained', { group = 'Curtain' })
   assert(jobs == 1)
   vim.fn.delete(custom)

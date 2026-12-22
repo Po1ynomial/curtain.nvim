@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 /// including changes to field semantics and defaults. Compatible additions and
 /// internal rendering changes don't require a bump. Update the Lua client and
 /// protocol tests together.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 pub type Id = u64;
 
 #[derive(Deserialize)]
@@ -32,7 +32,8 @@ pub enum Command {
     Open {
         doc: Id,
         revision: u64,
-        path: PathBuf,
+        // Virtual documents have no filesystem identity.
+        path: Option<PathBuf>,
         // Local identity hint for existing dependencies, never a wire field.
         #[serde(skip)]
         resolved: Option<PathBuf>,

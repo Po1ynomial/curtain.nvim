@@ -34,6 +34,41 @@ fn demand(session: &mut Session, id: Id, doc: Id, priority: &str) -> Vec<Value> 
 }
 
 #[test]
+fn virtual_documents_have_distinct_ids_and_do_not_invalidate_other_jobs() {
+    let mut session = Session::default();
+    let virtual_doc = |doc: Id| {
+        json!({"op":"open", "doc":doc, "revision":1,
+        "root":std::env::temp_dir(), "text":"$x$"})
+    };
+    open(&mut session, 1);
+    request(&mut session, 2, virtual_doc(2));
+    demand(&mut session, 3, 2, "visible");
+    let job = session.next_job().unwrap();
+    request(&mut session, 4, virtual_doc(3));
+    assert_ne!(
+        session.docs[&2].document.source().id(),
+        session.docs[&3].document.source().id()
+    );
+    demand(&mut session, 5, 3, "visible");
+    let Task::Compile(input) = session.next_job().unwrap().task else {
+        panic!("expected compilation")
+    };
+    assert_eq!(input.overlays.len(), 1);
+    assert!(
+        input
+            .overlays
+            .contains_key(&std::env::temp_dir().join("1.typ"))
+    );
+    request(
+        &mut session,
+        6,
+        json!({"op":"replace", "doc":3, "revision":2, "text":"$y$"}),
+    );
+    request(&mut session, 7, json!({"op":"close", "doc":3}));
+    assert_eq!(session.docs[&2].stamp, job.stamp);
+}
+
+#[test]
 fn supersession_reuses_running_work_and_priority_is_global() {
     let mut session = Session::default();
     open(&mut session, 1);
@@ -45,7 +80,7 @@ fn supersession_reuses_running_work_and_priority_is_global() {
     let events = demand(&mut session, 5, 2, "preview");
     assert_eq!(
         events,
-        [json!({"v":2,"id":4,"event":"done","status":"cancelled"})]
+        [json!({"v":3,"id":4,"event":"done","status":"cancelled"})]
     );
     assert_eq!(session.next_job().unwrap().stamp.doc, 1);
     assert!(session.next_job().is_none());

@@ -35,7 +35,12 @@ fn read_requests(tx: &SyncSender<Input>) -> io::Result<()> {
             Ok(mut request) => {
                 // Match a newly opened alias to previous disk reads without
                 // filesystem I/O on the coordinator or on each edit.
-                if let Command::Open { path, resolved, .. } = &mut request.command {
+                if let Command::Open {
+                    path: Some(path),
+                    resolved,
+                    ..
+                } = &mut request.command
+                {
                     *resolved = path.canonicalize().ok();
                 }
                 Input::Request(request)

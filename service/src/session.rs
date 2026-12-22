@@ -5,7 +5,11 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use curtain_service::{Snapshot, document::Document, world::file_id};
+use curtain_service::{
+    Snapshot,
+    document::Document,
+    world::{file_id, virtual_file_id},
+};
 use typst::syntax::Source;
 
 use crate::protocol::{
@@ -21,7 +25,7 @@ pub struct Session {
 }
 
 struct Entry {
-    path: PathBuf,
+    path: Option<PathBuf>,
     root: PathBuf,
     settings: Settings,
     resources: Resources,
@@ -191,11 +195,12 @@ impl Session {
     fn overlays_changed(
         &mut self,
         out: &mut impl Write,
-        path: &Path,
+        path: Option<&Path>,
         resolved: Option<&Path>,
     ) -> io::Result<()> {
+        let Some(path) = path else { return Ok(()) };
         for doc in self.docs.values_mut() {
-            if doc.path != path && doc.overlay_changed(path, resolved) {
+            if doc.path.as_deref() != Some(path) && doc.overlay_changed(path, resolved) {
                 self.generation += 1;
                 doc.document.invalidate();
                 doc.invalidate(out, None, self.generation)?;
@@ -216,26 +221,33 @@ impl Session {
                 text,
                 settings,
             } => {
-                if self.docs.contains_key(&doc) || self.docs.values().any(|d| d.path == path) {
+                if self.docs.contains_key(&doc)
+                    || (path.is_some() && self.docs.values().any(|d| d.path == path))
+                {
                     return reject(out, id, "already_open", "document id or path already open");
                 }
                 // Path identity must agree with the absolute dependency paths
                 // reported by the world, even for not-yet-created buffers.
-                if root
-                    .components()
-                    .chain(path.components())
-                    .any(|c| c == std::path::Component::ParentDir)
+                if !root.is_absolute()
+                    || root
+                        .components()
+                        .chain(path.iter().flat_map(|p| p.components()))
+                        .any(|c| c == std::path::Component::ParentDir)
                 {
                     return reject(
                         out,
                         id,
                         "invalid_path",
-                        "normalize paths before opening a document",
+                        "expected a normalized absolute root and normalized paths",
                     );
                 }
-                let file = match file_id(&root, &path) {
-                    Ok(file) => file,
-                    Err(e) => return reject(out, id, "invalid_path", &e),
+                let file = if let Some(path) = &path {
+                    match file_id(&root, path) {
+                        Ok(file) => file,
+                        Err(e) => return reject(out, id, "invalid_path", &e),
+                    }
+                } else {
+                    virtual_file_id()
                 };
                 self.generation += 1;
                 let entry = Entry {
@@ -255,7 +267,7 @@ impl Session {
                 };
                 entry.objects(out, Some(id))?;
                 self.docs.insert(doc, entry);
-                self.overlays_changed(out, &path, resolved.as_deref())?;
+                self.overlays_changed(out, path.as_deref(), resolved.as_deref())?;
             }
             Command::Edit { doc, revision, .. } | Command::Replace { doc, revision, .. } => {
                 let Some(entry) = self.docs.get_mut(&doc) else {
@@ -291,7 +303,7 @@ impl Session {
                 entry.stamp.revision = revision;
                 entry.invalidate(out, Some(id), self.generation)?;
                 let path = entry.path.clone();
-                self.overlays_changed(out, &path, None)?;
+                self.overlays_changed(out, path.as_deref(), None)?;
             }
             Command::Demand {
                 doc,
@@ -334,7 +346,7 @@ impl Session {
                     return reject(out, id, "not_open", unknown);
                 };
                 entry.cancel(out)?;
-                self.overlays_changed(out, &entry.path, None)?;
+                self.overlays_changed(out, entry.path.as_deref(), None)?;
             }
             Command::Shutdown => self.cancel_all(out)?,
         }
@@ -383,10 +395,12 @@ impl Session {
             };
             for other in self.docs.values() {
                 // Only the worker can know which paths are reachable through links.
-                if other.stamp.doc != stamp.doc {
+                if other.stamp.doc != stamp.doc
+                    && let Some(path) = &other.path
+                {
                     input
                         .overlays
-                        .insert(other.path.clone(), other.document.source().clone());
+                        .insert(path.clone(), other.document.source().clone());
                 }
             }
             Task::Compile(Box::new(input))

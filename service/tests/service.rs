@@ -50,7 +50,7 @@ impl Client {
             dir,
             seq: 0,
         };
-        assert_eq!(client.read(), json!({"event":"ready","v":2,"id":null}));
+        assert_eq!(client.read(), json!({"event":"ready","v":3,"id":null}));
         client
     }
 
@@ -64,7 +64,7 @@ impl Client {
         self.seq += 1;
         command["id"] = json!(self.seq);
         if command.get("v").is_none() {
-            command["v"] = json!(2);
+            command["v"] = json!(3);
         }
         writeln!(self.child.stdin.as_mut().unwrap(), "{command}").unwrap();
         self.seq
@@ -76,7 +76,7 @@ impl Client {
         loop {
             let event = self.read();
             assert!(event["id"] == id || event["id"].is_null(), "{event}");
-            assert_eq!(event["v"], 2);
+            assert_eq!(event["v"], 3);
             assert_ne!(event["event"], "error", "{event}");
             if event["event"] == "done" {
                 assert_eq!(event["status"], "ok");
@@ -196,6 +196,24 @@ fn incomplete_ids_are_for_retained_previews_not_demand() {
         "text":"$new^$\n🦀 $x^2$"}))[0];
     assert_eq!(repaired["incomplete"], json!([]));
     assert_eq!(&repaired["objects"][0]["id"], id);
+}
+
+#[test]
+fn virtual_documents_import_relative_to_the_root_and_follow_unsaved_files() {
+    let mut c = Client::start();
+    let root = c.dir.path().to_owned();
+    let mut open = json!({"op":"open", "doc":1, "revision":1, "root":".",
+        "text":"#import \"main.typ\": radius\n$#radius$", "settings":{"offline":true}});
+    c.error(open.clone(), "invalid_path");
+    open["root"] = json!(root);
+    fs::write(root.join("main.typ"), "#let radius = 1").unwrap();
+    let main = &c.request(open)[0];
+    let first = c.render(main);
+    let opened = c.open(2, "main.typ", "#let radius = 2");
+    assert_eq!(opened[1]["doc"], 1);
+    assert_ne!(png(&first), png(&c.render(&opened[1])));
+    let closed = c.request(json!({"op":"close", "doc":2}));
+    assert_eq!(png(&first), png(&c.render(&closed[0])));
 }
 
 #[test]

@@ -31,6 +31,14 @@ pub fn file_id(root: &Path, path: &Path) -> Result<FileId, String> {
     Ok(RootedPath::new(VirtualRoot::Project, path).intern())
 }
 
+/// Virtual buffers resolve imports from the project root but cannot be imported by path.
+pub fn virtual_file_id() -> FileId {
+    FileId::unique(RootedPath::new(
+        VirtualRoot::Project,
+        VirtualPath::new("/").unwrap(),
+    ))
+}
+
 /// Resources shared across revisions. Construct on a worker: initial font
 /// discovery can be expensive.
 #[derive(Clone)]

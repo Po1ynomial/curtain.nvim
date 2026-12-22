@@ -1,7 +1,7 @@
 local service = require('curtain.service')
 local M = {}
 -- Compatibility policy: service/src/protocol.rs
-local VERSION = 2
+local VERSION = 3
 local MAX_ID = 2 ^ 53 - 1 -- Last safe integer in a Lua number.
 
 ---Check the envelope and event shape, not document or rendering semantics.
