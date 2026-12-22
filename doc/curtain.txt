@@ -47,6 +47,26 @@ Omit the options table to use these defaults:
     offline       Prevent Typst package downloads. Locally installed packages
                   remain available. Default: false.
 
+    recovery      'strict' (default), 'best_effort', or a function called
+                  once when a buffer attaches. The function receives the
+                  buffer number and absolute file path (nil for virtual
+                  documents) and must return one of the two policies.
+
+		  'strict' renders only equations that Typst successfully
+		  evaluated. An error can leave all subsequent equations
+		  displayed as source, even if they are valid.
+
+                  'best_effort' attempts to render as many valid equations
+                  as possible, including those after an error. Recovered
+                  equations may have inaccurate styling or numbering.
+
+                  Both policies produce the same rendering when the
+                  document compiles successfully.
+
+                  Alternatively, provide a function that returns either
+                  policy. It receives the buffer number and absolute file
+                  path (nil for virtual documents) at attachment time.
+
     inputs        Table of string keys and values for Typst's `sys.inputs`.
                   Default: {}.
 
