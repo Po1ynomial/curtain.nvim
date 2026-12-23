@@ -65,7 +65,7 @@ function M.screen(win)
       if vim.startswith(cell[1], '\u{10EEEE}') then
         local png = assert(live[cell[2].foreground], 'image missing from terminal')
         if not image or image.png ~= png then
-          image = { png = png, col = col, width = 0 }
+          image = { png = png, row = row, col = col, width = 0 }
           table.insert(images, image)
           table.insert(cells, '[img]')
         end

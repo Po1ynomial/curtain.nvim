@@ -5,6 +5,7 @@ local kitty = require('curtain.kitty')
 local layout = require('curtain.layout')
 local preview = require('curtain.preview')
 local selection = require('curtain.selection')
+local Viewport = require('curtain.viewport')
 
 ---@class curtain.Position
 ---@field row integer
@@ -203,8 +204,12 @@ function View:changed(buf, first, last, new_last, splice)
       local cursor = view.win == active and cursor_in(active) or nil
       -- The preview follows the splice. Recheck its anchor after the new
       -- index arrives, without blanking the last good image in between.
-      if view.preview and first <= view.preview.row and (last ~= new_last or first < view.preview.row) then
-        view.preview.row = -1
+      local prev = view.preview
+      if prev and first <= prev.row and (last ~= new_last or first < prev.row) then
+        local row = api.nvim_buf_get_extmark_by_id(buf, view.ns, prev.mark, {})[1] or -1
+        if row ~= prev.row then
+          prev.row, prev.key = row, ''
+        end
       end
       for id, p in pairs(view.placed) do
         local a, b = p.extent.start, p.extent['end']
@@ -245,10 +250,10 @@ end
 -- the margin. Inline images don't need offscreen placements.
 local OVERSCAN = 6
 
-local function candidates(objects, info)
-  local top, bottom = info.topline - 1, info.botline
+local function candidates(objects, viewport)
+  local top, bottom = viewport.top, viewport.bottom
   -- The previous row's virtual continuation can still be on screen.
-  local block_top = top - (vim.fn.winsaveview().topfill > 0 and 1 or 0)
+  local block_top = top - (viewport.saved.topfill > 0 and 1 or 0)
   local i = first_visible(objects, block_top)
   local first, stop = block_top - OVERSCAN, bottom + OVERSCAN
   while i > 1 do
@@ -294,6 +299,20 @@ local function folded(first, last)
     end
   end
   return false
+end
+
+-- Editing ownership is independent of which lines the last redraw covered.
+local function editing(objects, cursor)
+  for i = first_visible(objects, cursor.row), #objects do
+    local obj = objects[i]
+    local extent = obj.extent
+    if extent.start.row > cursor.row then
+      break
+    end
+    if contains(extent, cursor) and not folded(extent.start.row, extent['end'].row) then
+      return obj
+    end
+  end
 end
 
 ---Share a result only when both the layout and raster density match.
@@ -400,17 +419,17 @@ end
 ---@param doc curtain.Document
 ---@param obj curtain.Object
 ---@param key string
----@return curtain.Asset?
-local function preview_asset(doc, obj, key)
+---@return curtain.LastPreview?
+local function preview_image(doc, obj, key)
   local full, last = doc.assets[key], doc.last
   if full then
     if not last or last.id ~= obj.id or last.asset ~= full then
       doc.last = { id = obj.id, asset = full }
     end
-    return full
+    return doc.last
   end
   if last and last.id == obj.id then
-    return last.asset
+    return last
   end
 end
 
@@ -440,47 +459,45 @@ function View:draw(v, doc, active, cw, ch)
   if not doc.objects then
     return draw_pending(self.graphics, v, active, selected, cursor)
   end
-  local info = vim.fn.getwininfo(v.win)[1]
-  local width = math.max(1, info.width - info.textoff)
+  local viewport = Viewport.capture(v.win)
+  local width = viewport.width
   local cell = { width = cw, height = ch }
   -- Limit the space Typst adds for numbering, not the space available
   -- to fit and center a naturally wider formula.
   local layout_width = math.min(width, 100)
   local pt = math.min(4094, math.max(1, math.floor(layout_width * self.size * cw / ch + 0.5)))
   local keep = {}
-  local target, full
-  local last = doc.last
-  if cursor and not selected and last then
-    local extent = last.incomplete
-    if extent and contains(extent, cursor) and not folded(extent.start.row, extent['end'].row) then
-      target, full = extent, last.asset
+  local focus, target, image
+  if cursor and not selected then
+    focus = editing(doc.objects, cursor)
+    if focus then
+      local key = want(doc, focus, pt, self.size, cell, 'preview')
+      -- A new full image must redraw even if a split shows the same crop.
+      doc.showing[key] = false
+      target, image = focus.extent, preview_image(doc, focus, key)
+    elseif doc.last and doc.last.incomplete then
+      local extent = doc.last.incomplete
+      if contains(extent, cursor) and not folded(extent.start.row, extent['end'].row) then
+        target, image = extent, doc.last
+      end
     end
   end
-  for obj, priority in candidates(doc.objects, info) do
-    if not folded(obj.extent.start.row, obj.extent['end'].row) then
-      -- Preview also works where the surrounding text precludes concealment.
-      if cursor and not selected and contains(obj.extent, cursor) then
-        local key = want(doc, obj, pt, self.size, cell, 'preview')
-        -- Even if an inactive split already shows the same one-row crop,
-        -- a new full image must redraw the preview.
-        doc.showing[key] = false
-        target, full = obj.extent, preview_asset(doc, obj, key)
-      else
-        local plan = plan_for(v.buf, obj.kind, obj.extent, cursor)
-        if plan then
-          local key = want(doc, obj, pt, self.size, cell, priority)
-          if not (selected and selected(obj.extent)) then
-            local asset = placement_asset(doc, v.placed[obj.id], key)
-            if asset then
-              self:place(v, obj, plan, key, asset, width, cw, ch)
-              keep[obj.id] = true
-            end
-            -- A fresh generation often returns the same PNG for every
-            -- neighbor. Only skip redraw if *all* interested splits have it.
-            local path = asset and asset.path or false
-            local previous = doc.showing[key]
-            doc.showing[key] = (previous == nil or previous == path) and path or false
+  for obj, priority in candidates(doc.objects, viewport) do
+    if obj ~= focus and not folded(obj.extent.start.row, obj.extent['end'].row) then
+      local plan = plan_for(v.buf, obj.kind, obj.extent, cursor)
+      if plan then
+        local key = want(doc, obj, pt, self.size, cell, priority)
+        if not (selected and selected(obj.extent)) then
+          local asset = placement_asset(doc, v.placed[obj.id], key)
+          if asset then
+            self:place(v, obj, plan, key, asset, width, cw, ch)
+            keep[obj.id] = true
           end
+          -- A fresh generation often returns the same PNG for every
+          -- neighbor. Only skip redraw if *all* interested splits have it.
+          local path = asset and asset.path or false
+          local previous = doc.showing[key]
+          doc.showing[key] = (previous == nil or previous == path) and path or false
         end
       end
     end
@@ -490,8 +507,8 @@ function View:draw(v, doc, active, cw, ch)
       remove(v, id)
     end
   end
-  if target and full then
-    preview.show(v, self.graphics, target, full, info, cw, ch)
+  if target and image then
+    preview.show(v, self.graphics, target, image, viewport, cw, ch)
   else
     preview.clear(v)
   end
@@ -522,6 +539,12 @@ function View:update(docs)
   if visible[active] then
     local buf = visible[active]
     self:draw(self.windows[active] or self:acquire(active, buf), docs[buf], true, cw, ch)
+    -- neovim/neovim#43444: with a decoration provider, changing the height
+    -- of any line can leave the cursor below the window. Ask Neovim to
+    -- revalidate its own view without restoring a stale scroll position.
+    if vim.fn.winline() > vim.fn.winheight(0) then
+      vim.fn.winrestview(vim.empty_dict())
+    end
     visible[active] = nil
   end
   for win, buf in pairs(visible) do
