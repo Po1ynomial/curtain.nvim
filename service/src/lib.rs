@@ -20,7 +20,7 @@ use typst::diag::{SourceResult, bail};
 use typst::engine::{Engine, Route, Sink, Traced};
 use typst::foundations::{Content, Selector, Smart, StyleChain, Styles, Target, TargetElem};
 use typst::introspection::{EmptyIntrospector, Introspector, Locator, LocatorLink};
-use typst::layout::{Abs, Axes, FixedAlignment, Frame, Length, Region, Sides, Size};
+use typst::layout::{Abs, Axes, FixedAlignment, Frame, Length, Point, Region, Sides, Size};
 use typst::math::EquationElem;
 use typst::model::ParElem;
 use typst::syntax::{Source, Span};
@@ -257,28 +257,39 @@ impl Snapshot {
             sink: sink.track_mut(),
             route: Route::default(),
         };
-        let mut layout = |width| {
+        let mut layout = |width, styles: &Styles| {
             typst_layout::layout_frame(
                 &mut engine,
                 &content,
                 locator.relayout(),
-                StyleChain::new(&styles),
+                StyleChain::new(styles),
                 Region::new(Size::new(width, Abs::inf()), Axes::splat(false)),
             )
         };
         // With infinite width Typst reserves the number and its gutter on
         // both sides. A finite region smaller than that clips the formula.
-        let mut frame = layout(Abs::inf())?;
+        let mut frame = layout(Abs::inf(), &styles)?;
+        let multiline = self.world.source_file().text()[candidate.range.clone()].contains('\n');
+        let baseline = Abs::pt(size_pt);
+        let inline = !candidate.block && !multiline;
         if candidate.block && numbered && frame.width() < Abs::pt(width_pt) {
-            frame = layout(Abs::pt(width_pt))?;
+            frame = layout(Abs::pt(width_pt), &styles)?;
+        } else if cell.is_some() && inline && frame.height() <= baseline * 2. {
+            // Measure the baseline as Typst would in running text, but keep
+            // the bounds frame for rendering so the preview loses no ink.
+            styles.set(TextElem::top_edge, TopEdge::Metric(TopEdgeMetric::Ascender));
+            styles.set(
+                TextElem::bottom_edge,
+                BottomEdge::Metric(BottomEdgeMetric::Descender),
+            );
+            let line = layout(Abs::inf(), &styles)?;
+            align_inline(&mut frame, &line, baseline);
         }
         let delayed = sink.delayed();
         if !delayed.is_empty() {
             return Err(delayed);
         }
         let (pixel_per_pt, bleed, inline_crop) = if let Some(cell) = cell {
-            let multiline = self.world.source_file().text()[candidate.range.clone()].contains('\n');
-            let baseline = Abs::pt(size_pt);
             let cell_width = baseline * f64::from(cell.width.get()) / f64::from(cell.height.get());
             fit_canvas(&mut frame, baseline, cell_width, multiline);
             let ppi = (f64::from(cell.height.get()) * 72. / size_pt)
@@ -287,7 +298,7 @@ impl Snapshot {
             let scale = ppi as f32 / 72.;
             // Compact two-row inline math into one text row. Taller images
             // already use proportional one-row placement of the full PNG.
-            let crop = (!candidate.block && !multiline && frame.height() == baseline * 2.)
+            let crop = (inline && frame.height() == baseline * 2.)
                 .then(|| (size_pt as f32 * scale).round().max(1.) as u32);
             (scale, Abs::zero(), crop)
         } else {
@@ -300,6 +311,20 @@ impl Snapshot {
             bleed,
             inline_crop,
         }))
+    }
+}
+
+/// Pad the bounds around the font's line center. This keeps the baseline
+/// in the same place when the canvas is centered and cropped to one row.
+fn align_inline(frame: &mut Frame, line: &Frame, row: Abs) {
+    let offset = line.baseline() - line.height() / 2.;
+    let above = frame.ascent() - offset;
+    let below = frame.descent() + offset;
+    let half = above.max(below);
+    // Never turn a compact placement into a scaled-down three-row image.
+    if half <= row {
+        frame.translate(Point::with_y(half - above));
+        frame.size_mut().y = half * 2.;
     }
 }
 

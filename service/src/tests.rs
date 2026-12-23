@@ -241,6 +241,34 @@ fn narrow_display_keeps_the_complete_equation_and_number_gutter() {
 }
 
 #[test]
+fn inline_symbols_keep_their_baseline_next_to_ascenders_and_descenders() {
+    let snapshot = Snapshot::compile(&project("$x$ $x A$ $x y$"));
+    // Exactly two pixels per point, so a centered crop has no rounding error.
+    let cell = Cell {
+        width: 11.try_into().unwrap(),
+        height: 22.try_into().unwrap(),
+    };
+    let render = |index| {
+        let eq = snapshot
+            .layout_for(index, 1., 11., Some(cell))
+            .unwrap()
+            .unwrap();
+        let (full, crop) = eq.images();
+        crop.unwrap_or(full)
+    };
+    let x = render(0);
+    assert_eq!(x.height(), 22);
+    for index in [1, 2] {
+        let line = render(index);
+        let left = tiny_skia::IntRect::from_xywh(0, 0, x.width(), x.height()).unwrap();
+        assert!(
+            line.clone_rect(left).unwrap() == x,
+            "x moved in formula {index}"
+        );
+    }
+}
+
+#[test]
 fn tall_inline_math_is_not_clipped_to_paragraph_leading() {
     let project = project("$frac(1, sqrt(2))$");
     let snapshot = Snapshot::compile(&project);
