@@ -54,6 +54,7 @@ struct Target {
     index: usize,
     key: Key,
     priority: Priority,
+    require_document: bool,
 }
 
 impl Demand {
@@ -67,7 +68,8 @@ impl Demand {
         items.sort_by_key(|item| item.priority);
         let mut seen = HashSet::new();
         let mut pending = VecDeque::new();
-        for Item { key, priority } in items {
+        for item in items {
+            let key = item.key;
             if !(1..=4094).contains(&key.width_pt) || !(1..=256).contains(&key.size_pt) {
                 return Err("expected width_pt in 1..4094 and size_pt in 1..256");
             }
@@ -76,7 +78,8 @@ impl Demand {
                 pending.push_back(Target {
                     index,
                     key,
-                    priority,
+                    priority: item.priority,
+                    require_document: item.require_document,
                 });
             }
         }
@@ -176,12 +179,32 @@ impl Entry {
         Ok(())
     }
 
+    // Run both when a snapshot arrives and before replaying cached outcomes
+    // for a new demand. Neither a trace nor an unavailable result should
+    // replace an existing placement during a failed local edit.
+    fn resolve_conditions(&mut self, out: &mut impl Write) -> io::Result<()> {
+        let Some(demand) = &mut self.demand else {
+            return Ok(());
+        };
+        if self
+            .state
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| s.document().is_err())
+        {
+            demand.pending.retain(|t| !t.require_document);
+        }
+        if demand.pending.is_empty() {
+            done(out, demand.id)?;
+            self.demand = None;
+        }
+        Ok(())
+    }
+
     fn request(&mut self, out: &mut impl Write, demand: Demand) -> io::Result<()> {
         self.cancel(out)?;
-        if demand.pending.is_empty() {
-            return done(out, demand.id);
-        }
         self.demand = Some(demand);
+        self.resolve_conditions(out)?;
         let recent = std::mem::take(&mut self.state.recent);
         for (key, outcome) in &recent {
             self.deliver(out, *key, outcome)?;
@@ -420,7 +443,10 @@ impl Session {
         };
         entry.state.running = false;
         match result {
-            Ok(Output::Compiled(snapshot)) => entry.state.snapshot = Some(snapshot),
+            Ok(Output::Compiled(snapshot)) => {
+                entry.state.snapshot = Some(snapshot);
+                entry.resolve_conditions(out)?;
+            }
             Ok(Output::Rendered(key, outcome)) => {
                 entry.deliver(out, key, &outcome)?;
                 entry.state.recent.push_back((key, outcome));

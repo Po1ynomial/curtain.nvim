@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 /// including changes to field semantics and defaults. Compatible additions and
 /// internal rendering changes don't require a bump. Update the Lua client and
 /// protocol tests together.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 pub type Id = u64;
 
 #[derive(Deserialize)]
@@ -103,6 +103,10 @@ pub struct Item {
     pub key: Key,
     #[serde(default)]
     pub priority: Priority,
+    /// The client already has a placement. If compilation fails, omit the
+    /// rendered event for this item, but still finish the demand with done.
+    #[serde(default)]
+    pub require_document: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]

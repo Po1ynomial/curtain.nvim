@@ -315,6 +315,45 @@ local function editing(objects, cursor)
   end
 end
 
+-- Track only unambiguous edits inside both delimiters. More bytes may
+-- arrive before the next index; keep a private extent across that burst.
+---@param doc curtain.Document
+---@param splice? curtain.Splice
+---@return curtain.LocalEdit?
+function View.local_edit(doc, splice)
+  if not splice or doc.recovery ~= 'strict' or api.nvim_get_current_buf() ~= doc.buf then
+    return
+  end
+  local edit = doc.edit
+  if not edit then
+    local obj = doc.objects and editing(doc.objects, splice)
+    if not obj then
+      return
+    end
+    edit = { id = obj.id, extent = vim.deepcopy(obj.extent), keys = {} }
+  end
+  local a, b = edit.extent.start, edit.extent['end']
+  if
+    splice.row < a.row
+    or splice.row > b.row
+    or (splice.row == a.row and splice.col <= a.col)
+    or (splice.row == b.row and splice.old_end >= b.col)
+  then
+    return
+  end
+  if splice.row == b.row then
+    b.col = b.col + splice.new_end - splice.old_end
+  end
+  -- Don't carry pending placements through an unrelated edit or dependency
+  -- change. Only keep keys confirmed before or during this editing session.
+  for key, asset in pairs(doc.assets) do
+    if asset then
+      edit.keys[key] = true
+    end
+  end
+  return edit
+end
+
 ---Share a result only when both the layout and raster density match.
 ---@param item table Demand item or rendered event
 ---@return string
@@ -456,6 +495,9 @@ end
 function View:draw(v, doc, active, cw, ch)
   local selected = active and selection.current() or nil
   local cursor = active and cursor_in(v.win) or nil
+  if active and doc.edit and (selected or not contains(doc.edit.extent, cursor)) then
+    doc.edit = nil
+  end
   if not doc.objects then
     return draw_pending(self.graphics, v, active, selected, cursor)
   end
@@ -516,8 +558,12 @@ end
 
 ---@param docs table<integer,curtain.Document>
 function View:update(docs)
-  for _, doc in pairs(docs) do
+  local current = api.nvim_get_current_buf()
+  for buf, doc in pairs(docs) do
     doc.wanted, doc.showing = {}, {}
+    if buf ~= current then
+      doc.edit = nil
+    end
   end
   local visible = {}
   for _, win in ipairs(api.nvim_tabpage_list_wins(0)) do

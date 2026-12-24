@@ -83,6 +83,57 @@ fn preview_supersedes_visible_work_and_takes_priority_over_prefetch() {
 }
 
 #[test]
+fn conditional_demand_skips_failed_snapshots_even_on_replay() {
+    let mut session = Session::default();
+    let index = open(&mut session, 1, "$x$ and $si$ and $y$");
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::new(dir.path().into()).unwrap();
+    let item = |i: usize, conditional: bool| {
+        json!({
+            "object":index["objects"][i]["id"], "width_pt":1, "size_pt":11,
+            "require_document":conditional
+        })
+    };
+    let items = |items: Value| {
+        json!({
+            "op":"demand", "doc":1, "revision":1, "generation":index["generation"], "items":items
+        })
+    };
+    let conditional = items(json!([item(0, true), item(2, true)]));
+    request(&mut session, 2, conditional.clone());
+    let compile = session.next_job().unwrap();
+    // Replace the demand during compilation. Only the preview should run.
+    let mixed = items(json!([item(0, true), item(1, false), item(2, true)]));
+    assert_eq!(request(&mut session, 3, mixed)[0]["status"], "cancelled");
+    assert!(finish(&mut session, compile, &store).is_empty());
+    let preview = session.next_job().unwrap();
+    let result = finish(&mut session, preview, &store);
+    assert_eq!(result[0]["object"], index["objects"][1]["id"]);
+    assert_eq!(result[0]["status"], "unavailable");
+    assert_eq!(result[1]["event"], "done");
+    assert!(session.next_job().is_none());
+
+    // Leaving the edit should still allow ordinary strict fallback.
+    request(
+        &mut session,
+        4,
+        items(json!([item(0, false), item(2, false)])),
+    );
+    let first = session.next_job().unwrap();
+    assert_eq!(finish(&mut session, first, &store)[0]["origin"], "trace");
+    let last = session.next_job().unwrap();
+    assert_eq!(
+        finish(&mut session, last, &store)[0]["status"],
+        "unavailable"
+    );
+    let skipped = request(&mut session, 5, conditional);
+    assert_eq!(skipped.len(), 1);
+    assert_eq!(skipped[0]["event"], "done");
+    assert_eq!(skipped[0]["status"], "ok");
+    assert!(session.next_job().is_none());
+}
+
+#[test]
 fn late_results_and_errors_cannot_retire_a_reopened_document() {
     let mut session = Session::default();
     let index = open(&mut session, 1, "$x$");

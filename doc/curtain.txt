@@ -19,6 +19,10 @@ Inline math stays on one row and may be clipped. The preview uses extra rows
 when needed. If an edit breaks an equation, the last successful preview stays
 visible until you leave the equation or delete it.
 
+With strict recovery, a failed compilation during a single-line edit inside
+an equation keeps other displayed equations in place. They refresh when
+compilation succeeds or you leave the equation.
+
 In wide windows, Curtain centers numbered equations in a 100-column area
 so the numbers stay close to the math. Wider formulas can use more space.
 

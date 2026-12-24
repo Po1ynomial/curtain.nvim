@@ -51,7 +51,7 @@ impl Client {
         };
         let ready = client.read();
         assert_eq!(ready["event"], "ready");
-        assert_eq!(ready["v"], 3);
+        assert_eq!(ready["v"], 4);
         assert!(ready["id"].is_null());
         client
     }
@@ -66,7 +66,7 @@ impl Client {
         self.seq += 1;
         command["id"] = json!(self.seq);
         if command.get("v").is_none() {
-            command["v"] = json!(3);
+            command["v"] = json!(4);
         }
         writeln!(self.child.stdin.as_mut().unwrap(), "{command}").unwrap();
         self.seq
@@ -78,7 +78,7 @@ impl Client {
         loop {
             let event = self.read();
             assert!(event["id"] == id || event["id"].is_null(), "{event}");
-            assert_eq!(event["v"], 3);
+            assert_eq!(event["v"], 4);
             assert_ne!(event["event"], "error", "{event}");
             if event["event"] == "done" {
                 assert_eq!(event["id"], id);

@@ -18,6 +18,11 @@ local View = require('curtain.view')
 ---@field asset curtain.Asset
 ---@field incomplete? curtain.Extent Syntax range if this equation is currently broken
 
+---@class curtain.LocalEdit
+---@field id integer
+---@field extent curtain.Extent
+---@field keys table<string,boolean> Previously rendered keys eligible for retention
+
 ---@class curtain.Document
 ---@field id integer
 ---@field buf integer
@@ -26,6 +31,7 @@ local View = require('curtain.view')
 ---@field recovery curtain.Recovery
 ---@field revision integer
 ---@field splice? curtain.Splice|false Single-line byte edit, or false for a batch
+---@field edit? curtain.LocalEdit
 ---@field generation? integer
 ---@field objects? curtain.Object[]
 ---@field last? curtain.LastPreview Last successful full image
@@ -74,7 +80,9 @@ local function text(buf)
 end
 
 ---@param doc curtain.Document
-local function invalidate(doc)
+---@param edit? curtain.LocalEdit
+local function invalidate(doc, edit)
+  doc.edit = edit
   doc.splice = nil
   doc.objects, doc.generation, doc.requested, doc.demand = nil, nil, nil, nil
   doc.assets, doc.renders = {}, {}
@@ -153,28 +161,46 @@ function Session:receive(event)
     return
   end
   local doc = self.by_id[event.doc]
-  if not doc or doc.revision ~= event.revision then
+  if not doc then
+    return
+  end
+  -- Dependency notifications and session-wide revalidation aren't replies
+  -- to this buffer's edits. Even if a newer splice overtook that index,
+  -- placements from before the invalidation are no longer eligible.
+  if event.event == 'objects' and self.pending[event.id] ~= doc then
+    doc.edit = nil
+  end
+  if doc.revision ~= event.revision then
     return
   end
   if event.event == 'objects' then
+    local edit, extent = doc.edit, nil
     invalidate(doc)
     doc.objects, doc.generation = event.objects, event.generation
     for _, object in ipairs(event.objects) do
       doc.renders[object.id] = object.render_revision
+      if edit and object.id == edit.id then
+        extent = object.extent
+      end
     end
     -- Rust can still recognize a broken expression by its opening delimiter.
     -- Never let its old image transfer to a new object at the same position.
     local last = doc.last
-    if last and not doc.renders[last.id] then
-      for _, anchor in ipairs(event.incomplete or {}) do
-        if anchor.id == last.id then
-          last.incomplete = anchor.extent
-          break
-        end
+    for _, anchor in ipairs(event.incomplete or {}) do
+      if last and anchor.id == last.id then
+        last.incomplete = anchor.extent
       end
-      if not last.incomplete then
-        doc.last = nil
+      if edit and anchor.id == edit.id then
+        extent = anchor.extent
       end
+    end
+    if last and not doc.renders[last.id] and not last.incomplete then
+      doc.last = nil
+    end
+    -- The parser must agree that the same equation still owns both ends,
+    -- even if there's no preview for it yet.
+    if extent and vim.deep_equal(extent, edit.extent) then
+      doc.edit = edit
     end
   elseif event.event == 'rendered' then
     if
@@ -337,10 +363,11 @@ function Session:attach(buf)
         if not splice or splice.tick + 1 ~= tick or splice.row ~= first or last ~= first + 1 or last ~= new_last then
           splice = nil
         end
+        local edit = View.local_edit(doc, splice)
         self.view:changed(buf, first, last, new_last, splice)
         local base = doc.revision
         doc.revision = base + 1
-        invalidate(doc)
+        invalidate(doc, edit)
         self:send(doc, {
           op = 'edit',
           base = base,
@@ -385,8 +412,13 @@ local function same_demand(left, right, assets)
     end
   end
   for key, item in pairs(right) do
-    -- Cursor movement only changes scheduling for a still-pending render.
-    if not left[key] or (assets[key] == nil and left[key].priority ~= item.priority) then
+    -- Skipped conditional items have no asset. Leaving the equation must
+    -- request them again even if their geometry and priority didn't change.
+    local prev = left[key]
+    if
+      not prev
+      or (assets[key] == nil and (prev.priority ~= item.priority or prev.require_document ~= item.require_document))
+    then
       return false
     end
   end
@@ -396,6 +428,15 @@ end
 function Session:frame()
   self.view:update(self.docs)
   for _, doc in pairs(self.docs) do
+    -- Wait until all splits have contributed. A missing placement in any
+    -- window, or a preview using the same key, needs an unconditional job.
+    if doc.edit then
+      for key, item in pairs(doc.wanted) do
+        if item.object ~= doc.edit.id and doc.edit.keys[key] and doc.showing[key] then
+          item.require_document = true
+        end
+      end
+    end
     if doc.objects and not same_demand(doc.requested, doc.wanted, doc.assets) then
       -- Rust owns the result cache. Don't accumulate metadata for every
       -- window width the user visited during a long editing session.
