@@ -16,9 +16,8 @@ Render Typst math directly in Neovim. Move the cursor onto an equation to edit i
 
 - Linux or macOS, with Neovim 0.13+ and `termguicolors` enabled
 - A local terminal supporting the [Kitty graphics protocol](https://sw.kovidgoyal.net/kitty/graphics-protocol/) (KGP), including Unicode placeholders and file-backed PNGs
-- Rust 1.92+ and Cargo to build the renderer.
 
-Tested in Kitty 0.51.1 on macOS. Other terminals implementing both features can work too. Multiplexers like tmux, GNU screen and Zellij are currently not supported.
+Tested in Kitty 0.51.1 on macOS. Other terminals implementing both features can work too. Multiplexers (tmux, GNU screen, Zellij) and remote sessions (SSH, mosh) are not supported.
 
 ## Installation
 
@@ -27,21 +26,16 @@ With [lazy.nvim](https://github.com/folke/lazy.nvim):
 ```lua
 {
   'Po1ynomial/curtain.nvim',
+  version = '*',
   ft = 'typst',
-  build = 'cargo build --manifest-path service/Cargo.toml --release --locked',
+  build = './scripts/install.sh',
   opts = {},
 }
 ```
 
-lazy.nvim builds the renderer on installation and updates. Open a `.typ` file to start rendering.
+This installs the latest release with a prebuilt renderer.
 
-For a manual installation, run the following from the plugin directory after cloning, then call `require('curtain').setup()` in your Neovim configuration:
-
-```sh
-cargo build --manifest-path service/Cargo.toml --release --locked
-```
-
-Rebuild the renderer if Curtain reports an incompatible service after updating. To diagnose missing images or startup errors, run `:checkhealth curtain` after the plugin loads. See `:help curtain-troubleshooting` for details.
+For manual installation or building from source, see [`doc/curtain.txt`](doc/curtain.txt) (`:help curtain.setup()`). If equations do not render, run `:checkhealth curtain` after opening a `.typ` file.
 
 ## Configuration
 

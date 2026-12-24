@@ -41,7 +41,7 @@ end
 
 local function check_service()
   local service = require('curtain.service')
-  local path = service.configured or service.default
+  local path, source = service.resolve(service.configured)
   health.start('Service')
   local cache = service.cache_dir()
   local existing = cache
@@ -62,7 +62,17 @@ local function check_service()
     health.error(issue)
     return
   end
-  health.ok('Executable: ' .. path)
+  local detail = source
+  local ok, result = pcall(function()
+    return vim.system({ path, '--version' }, { text = true, stdin = '' }):wait(1000)
+  end)
+  if ok and result.code == 0 and result.stdout then
+    local line = vim.trim(result.stdout)
+    if line ~= '' then
+      detail = detail .. ', ' .. line
+    end
+  end
+  health.ok(('Executable: %s (%s)'):format(path, detail))
 
   -- A normal startup can prune cached PNGs. Probe in isolation instead.
   local temp = vim.fn.tempname()

@@ -162,6 +162,10 @@ fn serve(store: Store) -> io::Result<()> {
 
 fn main() -> io::Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
+    if args.len() == 1 && (args[0] == "--version" || args[0] == "-V") {
+        println!("curtain-service {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     if args.len() != 2 || args[0] != "--cache-dir" {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,

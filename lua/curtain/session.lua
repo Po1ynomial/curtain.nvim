@@ -230,14 +230,15 @@ end
 -- Reopen the complete overlay set before any new demand. One automatic retry
 -- per failure episode; a persistently broken executable must not spin.
 function Session:start()
-  local issue = service.check(self.config.service)
+  local path = service.resolve(self.config.service)
+  local issue = service.check(path)
   if issue then
     self.failed = true
     warn(issue)
     return
   end
   self.failed = false
-  self.client = Client.start(service.argv(self.config.service), function(event)
+  self.client = Client.start(service.argv(path), function(event)
     self:receive(event)
   end, function(message, permanent)
     self:disconnect()

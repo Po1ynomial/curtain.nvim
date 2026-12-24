@@ -4,8 +4,8 @@ vim.fn.mkdir(root, 'p')
 vim.env.XDG_CACHE_HOME = root
 local service = require('curtain.service')
 local cache = service.cache_dir()
-local binary = vim.fs.abspath(vim.env.CURTAIN_SERVICE or service.default)
-service.default = binary
+service.configured = vim.env.CURTAIN_SERVICE
+local binary = service.resolve(service.configured)
 
 local function report()
   vim.cmd('checkhealth curtain')
@@ -24,6 +24,7 @@ end
 local function run()
   local text = report()
   assert(text:find('protocol v4') and text:find(binary, 1, true), text)
+  assert(text:find('curtain%-service %d+%.%d+%.%d+'), text)
   assert(text:find(cache, 1, true) and not vim.uv.fs_stat(cache), text)
   assert(text:find('Rendering disabled'), text)
 

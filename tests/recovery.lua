@@ -1,6 +1,6 @@
 local e = dofile('tests/helpers/editor.lua')
 local api = vim.api
-local binary = vim.fs.abspath(vim.env.CURTAIN_SERVICE or require('curtain.service').default)
+local binary = vim.fs.abspath(vim.env.CURTAIN_SERVICE or require('curtain.service').resolve())
 local custom = e.root .. '/service'
 
 local function job()

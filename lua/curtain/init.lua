@@ -61,7 +61,6 @@ local function configure(opts)
     offline = false,
     recovery = 'strict',
     inputs = vim.empty_dict(),
-    service = service.default,
   }, opts or {})
   vim.validate('auto_attach', config.auto_attach, 'boolean')
   vim.validate('offline', config.offline, 'boolean')
@@ -69,7 +68,7 @@ local function configure(opts)
     return value == 'strict' or value == 'best_effort' or type(value) == 'function'
   end, 'strict, best_effort or a function')
   vim.validate('inputs', config.inputs, 'table')
-  vim.validate('service', config.service, 'string')
+  vim.validate('service', config.service, 'string', true)
   vim.validate('root', config.root, 'function', true)
   vim.validate('size_pt', config.size_pt, function(n)
     return type(n) == 'number' and n >= 1 and n <= 256 and n % 1 == 0

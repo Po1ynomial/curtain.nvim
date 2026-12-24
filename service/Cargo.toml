@@ -22,3 +22,9 @@ typst-render = "=0.15.1"
 
 [profile.dev]
 debug = 0
+
+[profile.dist]
+inherits = "release"
+strip = "symbols"
+lto = "thin"
+codegen-units = 1
