@@ -41,6 +41,23 @@ Omit the options table to use these defaults:
     auto_attach   Enable Curtain in Typst buffers automatically. Set to false
                   to use |curtain.enable()| manually. Default: true.
 
+    preview_highlight                                *CurtainPreviewHighlight*
+                  Highlight the expression under the cursor in the live
+                  preview only. Default: false. For example, in `frac(a, b)`,
+                  move to `a` for the numerator or `frac` for the fraction.
+                  In Insert and Replace modes, Curtain also checks immediately
+                  to the left when the cursor is on whitespace or the closing
+                  dollar.
+
+                  This uses the source locations Typst retains. Some symbols
+                  inside calls (e.g. `alpha` in `frac(alpha, beta)`) and
+                  generated content may stay uncolored. Only solid colors
+                  on text and line strokes are supported.
+
+                  The foreground of CurtainPreviewHighlight defaults to
+                  DiagnosticError. To change it: >lua
+    vim.api.nvim_set_hl(0, 'CurtainPreviewHighlight', { fg = '#ff8060' })
+<
     size_pt       Math baseline in points, an integer from 1 to 256.
                   Default: 11.
 
@@ -112,7 +129,7 @@ Source stays visible ~
 
 Blank images or placeholder characters ~
     A basic KGP reply does not confirm Unicode placeholder support or access
-    to the PNG files in Neovim's cache. Try a local Kitty session without a
+    to Neovim's cache and temporary files. Try a local Kitty session without a
     multiplexer. Use |curtain.disable()| to restore the source. To start with
     rendering off, set `auto_attach = false`.
 

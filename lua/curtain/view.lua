@@ -318,7 +318,7 @@ end
 ---Share a result only when both the layout and raster density match.
 ---@param item table Demand item or rendered event
 ---@return string
-function View.key(item)
+function View.geometry(item)
   local cell = item.cell
   return table.concat({
     item.object,
@@ -327,6 +327,14 @@ function View.key(item)
     cell and cell.width or 0,
     cell and cell.height or 0,
   }, ':')
+end
+
+function View.key(item)
+  local key, cursor = View.geometry(item), item.cursor
+  if cursor then
+    return table.concat({ key, cursor.row, cursor.col, cursor.insert and 1 or 0, unpack(cursor.color) }, ':')
+  end
+  return key
 end
 
 local priorities = { preview = 1, visible = 2, prefetch = 3 }
@@ -348,6 +356,39 @@ local function want(doc, obj, width, size, cell, priority)
     doc.wanted[key] = item
   end
   return key
+end
+
+-- Only request a tint once the ordinary image is usable. The cursor key
+-- never replaces the ordinary key shared by other splits and recovery.
+local function highlight(doc, key, extent, pos)
+  local mode = api.nvim_get_mode().mode:sub(1, 1)
+  local insert = mode == 'i' or mode == 'R'
+  local a, b = extent.start, extent['end']
+  if pos.row == a.row and pos.col == a.col or not insert and pos.row == b.row and pos.col == b.col - 1 then
+    return
+  end
+  local fg = api.nvim_get_hl(0, { name = 'CurtainPreviewHighlight', link = false, create = false }).fg
+  if not fg then
+    return
+  end
+  local color = { math.floor(fg / 65536), math.floor(fg / 256) % 256, fg % 256 }
+  local cursor = { row = pos.row, col = pos.col, insert = insert, color = color }
+  local last = doc.selection
+  if
+    last
+    and last.key == key
+    and last.cursor.row == pos.row
+    and last.cursor.insert == insert
+    and last.columns[1] <= pos.col
+    and pos.col < last.columns[2]
+    and vim.deep_equal(color, last.cursor.color)
+  then
+    cursor = last.cursor
+  end
+  local item = vim.tbl_extend('force', doc.wanted[key], { cursor = cursor })
+  local variant = View.key(item)
+  doc.wanted[variant] = item
+  return doc.assets[variant]
 end
 
 ---@param v curtain.Window
@@ -401,7 +442,7 @@ end
 local function draw_pending(graphics, v, active, selected, cursor)
   local prev = v.preview
   if prev and active and not selected then
-    graphics:use(prev.asset.path, prev.cols, prev.rows)
+    preview.pending(v, graphics)
   else
     preview.clear(v)
   end
@@ -467,7 +508,7 @@ function View:draw(v, doc, active, cw, ch)
   local layout_width = math.min(width, 100)
   local pt = math.min(4094, math.max(1, math.floor(layout_width * self.size * cw / ch + 0.5)))
   local keep = {}
-  local focus, target, image
+  local focus, target, image, decorate
   if cursor and not selected then
     focus = editing(doc.objects, cursor)
     if focus then
@@ -475,6 +516,11 @@ function View:draw(v, doc, active, cw, ch)
       -- A new full image must redraw even if a split shows the same crop.
       doc.showing[key] = false
       target, image = focus.extent, preview_image(doc, focus, key)
+      if doc.preview_highlight and doc.assets[key] then
+        decorate = function()
+          return highlight(doc, key, target, cursor)
+        end
+      end
     elseif doc.last and doc.last.incomplete then
       local extent = doc.last.incomplete
       if contains(extent, cursor) and not folded(extent.start.row, extent['end'].row) then
@@ -508,7 +554,7 @@ function View:draw(v, doc, active, cw, ch)
     end
   end
   if target and image then
-    preview.show(v, self.graphics, target, image, viewport, cw, ch)
+    preview.show(v, self.graphics, target, image, viewport, cw, ch, decorate)
   else
     preview.clear(v)
   end

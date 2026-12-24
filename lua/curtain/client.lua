@@ -1,8 +1,37 @@
 local service = require('curtain.service')
 local M = {}
 -- Compatibility policy: service/src/protocol.rs
-local VERSION = 3
+local VERSION = 4
 local MAX_ID = 2 ^ 53 - 1 -- Last safe integer in a Lua number.
+
+local function valid_highlight(event)
+  local cursor, cols = event.cursor, event.valid_cols
+  if
+    type(cursor) ~= 'table'
+    or type(cursor.row) ~= 'number'
+    or type(cursor.col) ~= 'number'
+    or type(cursor.insert) ~= 'boolean'
+    or type(cursor.color) ~= 'table'
+    or #cursor.color ~= 3
+  then
+    return false
+  end
+  for _, channel in ipairs(cursor.color) do
+    if type(channel) ~= 'number' then
+      return false
+    end
+  end
+  if event.status == 'unavailable' then
+    return event.asset == nil
+  end
+  return event.status == 'highlight'
+    and type(cols) == 'table'
+    and type(cols[1]) == 'number'
+    and type(cols[2]) == 'number'
+    and cols[1] <= cursor.col
+    and cursor.col < cols[2]
+    and (event.asset == nil or type(event.asset) == 'table' and type(event.asset.path) == 'string')
+end
 
 ---Check the envelope and event shape, not document or rendering semantics.
 ---@param event any
@@ -31,7 +60,12 @@ local function valid(event)
     and type(event.render_revision) == 'number'
     and type(event.width_pt) == 'number'
     and type(event.size_pt) == 'number'
-    and (event.status == 'unavailable' or (event.status == 'ready' and type(event.asset) == 'table'))
+    and (
+      event.cursor ~= nil and valid_highlight(event)
+      or event.cursor == nil
+        and event.valid_cols == nil
+        and (event.status == 'unavailable' or (event.status == 'ready' and type(event.asset) == 'table'))
+    )
 end
 
 ---@param job integer
@@ -191,6 +225,8 @@ function M.start(argv, on_event, on_failure)
     return client
   end
   local ok, result = pcall(vim.fn.jobstart, argv, {
+    -- Neovim also cleans up private variants if it kills the job on exit.
+    env = { CURTAIN_PREVIEW_PARENT = vim.fs.dirname(vim.fn.tempname()) },
     on_stdout = stdout,
     on_stderr = function(_, data)
       stderr = (stderr .. table.concat(data, '\n')):sub(-2048)

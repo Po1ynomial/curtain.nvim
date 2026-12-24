@@ -1,12 +1,12 @@
 -- Simulate wire behavior that is difficult to force with the real renderer.
-local ready = '{"v":3,"event":"ready","id":null}\n'
+local ready = '{"v":4,"event":"ready","id":null}\n'
 if arg[1] == 'split' then
   io.stdout:write(ready .. '{"v":')
   io.stdout:flush()
   local first = vim.json.decode(assert(io.read('*l')))
   local second = vim.json.decode(assert(io.read('*l')))
-  io.stdout:write(('3,"event":"done","status":"ok","id":%d}\n'):format(second.id))
-  io.stdout:write(('{"v":3,"event":"done","status":"cancelled","id":%d}\n'):format(first.id))
+  io.stdout:write(('4,"event":"done","status":"ok","id":%d}\n'):format(second.id))
+  io.stdout:write(('{"v":4,"event":"done","status":"cancelled","id":%d}\n'):format(first.id))
   io.stdout:flush()
   local request = vim.json.decode(assert(io.read('*l')))
   assert(request.op == 'shutdown' and io.read('*l') == nil)

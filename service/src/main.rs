@@ -68,7 +68,7 @@ fn worker(lane: usize, store: Store, tx: SyncSender<Input>) -> io::Result<mpsc::
             for Job { stamp, task } in rx {
                 let key = match &task {
                     Task::Compile(_) => None,
-                    Task::Render { key, .. } => Some(*key),
+                    Task::Render { key, .. } | Task::Highlight { key, .. } => Some(*key),
                 };
                 let result = catch_unwind(AssertUnwindSafe(|| task.run(&store)))
                     .unwrap_or_else(|_| Err(io::Error::other("layout worker panicked")));

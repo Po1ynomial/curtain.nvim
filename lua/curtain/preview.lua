@@ -54,28 +54,9 @@ local function reserve(prev, viewport, id, extent, cols, rows)
   }
 end
 
----@param v curtain.Window
----@param graphics curtain.Graphics
----@param extent curtain.Extent
----@param image curtain.LastPreview
----@param viewport curtain.Viewport
----@param cw number
----@param ch number
-function M.show(v, graphics, extent, image, viewport, cw, ch)
-  local cols, rows = layout.fit('block', image.asset, viewport.width, cw, ch, kitty.limit)
+local function place(v, graphics, plan, base, cols, rows, padding, variant)
   local prev = v.preview
-  local plan = reserve(prev, viewport, image.id, extent, cols, rows)
-  if plan.rows == 0 then
-    -- Keep ownership even if a single wrapped line fills the window.
-    return M.clear(v)
-  end
-  if plan.rows < rows then
-    cols = math.max(1, math.floor(cols * plan.rows / rows + 0.5))
-    rows = plan.rows
-  end
-  local first = vim.fn.screenpos(v.win, extent.start.row + 1, extent.start.col + 1)
-  local padding = math.min(viewport.width - cols, math.max(0, first.col - viewport.textcol))
-  local graphic = graphics:use(image.asset.path, cols, rows)
+  local graphic = graphics:use((variant or base).path, cols, rows)
   if prev == plan and prev.graphic == graphic.id and prev.padding == padding then
     return
   end
@@ -89,10 +70,41 @@ function M.show(v, graphics, extent, image, viewport, cw, ch)
     row = plan.row,
     above = plan.above,
     padding = padding,
-    asset = image.asset,
+    asset = base,
     cols = cols,
     rows = rows,
   }
+end
+
+-- The extmark follows edits, but the tint belongs to the old source.
+function M.pending(v, graphics)
+  local prev = v.preview
+  place(v, graphics, prev, prev.asset, prev.cols, prev.rows, prev.padding)
+end
+
+---@param v curtain.Window
+---@param graphics curtain.Graphics
+---@param extent curtain.Extent
+---@param image curtain.LastPreview
+---@param viewport curtain.Viewport
+---@param cw number
+---@param ch number
+---@param decorate? fun(): curtain.Asset|false|nil
+function M.show(v, graphics, extent, image, viewport, cw, ch, decorate)
+  local cols, rows = layout.fit('block', image.asset, viewport.width, cw, ch, kitty.limit)
+  local prev = v.preview
+  local plan = reserve(prev, viewport, image.id, extent, cols, rows)
+  if plan.rows == 0 then
+    -- Keep ownership even if a single wrapped line fills the window.
+    return M.clear(v)
+  end
+  if plan.rows < rows then
+    cols = math.max(1, math.floor(cols * plan.rows / rows + 0.5))
+    rows = plan.rows
+  end
+  local first = vim.fn.screenpos(v.win, extent.start.row + 1, extent.start.col + 1)
+  local padding = math.min(viewport.width - cols, math.max(0, first.col - viewport.textcol))
+  place(v, graphics, plan, image.asset, cols, rows, padding, decorate and decorate())
 end
 
 return M

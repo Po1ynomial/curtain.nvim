@@ -1,10 +1,13 @@
 use std::ops::Range;
 
-use typst::syntax::{LinkedNode, Source, Span, SyntaxKind as K, SyntaxMode, ast};
+use typst::syntax::{LinkedNode, Source, Span, SyntaxKind as K, SyntaxMode, SyntaxNode, ast};
 
 #[derive(Debug, Clone)]
 pub struct Candidate {
     pub span: Span,
+    // Cheap shared subtree. Resolve cursors relative to the equation, not
+    // by walking every preceding sibling in the document for each motion.
+    pub(crate) syntax: SyntaxNode,
     pub range: Range<usize>,
     pub block: bool,
 }
@@ -36,6 +39,7 @@ fn visit(node: LinkedNode<'_>, candidates: &mut Vec<Candidate>, broken: &mut Vec
             } else if let Some(eq) = node.cast::<ast::Equation>() {
                 candidates.push(Candidate {
                     span: node.span(),
+                    syntax: node.get().clone(),
                     range: node.range(),
                     block: eq.block(),
                 });

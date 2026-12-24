@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
 use serde::Serialize;
@@ -46,6 +46,7 @@ pub struct Document {
     source: Source,
     candidates: Vec<Candidate>,
     objects: Vec<Object>,
+    indices: HashMap<u64, usize>,
     incomplete: Vec<Incomplete>,
     starts: Vec<usize>,
     // Keyed by opening delimiter byte, including temporarily broken equations.
@@ -75,6 +76,7 @@ impl Document {
             source,
             candidates: vec![],
             objects: vec![],
+            indices: HashMap::new(),
             incomplete: vec![],
             starts: vec![],
             anchors: BTreeMap::new(),
@@ -91,6 +93,25 @@ impl Document {
 
     pub fn candidates(&self) -> &[Candidate] {
         &self.candidates
+    }
+
+    /// Convert a Neovim byte column to a byte offset within this equation.
+    /// Typst's line index also recognizes non-LF separators, unlike Neovim.
+    pub fn cursor_byte(&self, index: usize, row: usize, col: usize) -> Option<usize> {
+        let range = &self.candidates.get(index)?.range;
+        let byte = self.starts.get(row)?.checked_add(col)?;
+        if self.starts.get(row + 1).is_some_and(|&next| byte >= next)
+            || !range.contains(&byte)
+            || !self.source.text().is_char_boundary(byte)
+        {
+            return None;
+        }
+        Some(byte - range.start)
+    }
+
+    /// Don't rebuild a document-wide object index on each cursor movement.
+    pub fn index(&self, id: u64) -> Option<usize> {
+        self.indices.get(&id).copied()
     }
 
     pub fn objects(&self) -> &[Object] {
@@ -213,12 +234,14 @@ impl Document {
         }
 
         self.objects.clear();
+        self.indices.clear();
         for candidate in &self.candidates {
             let id = &mut anchors.get_mut(&candidate.range.start).unwrap().id;
             if *id == 0 {
                 *id = self.next_id;
                 self.next_id += 1;
             }
+            self.indices.insert(*id, self.objects.len());
             self.objects
                 .push(Object::new(candidate, *id, self.revision, &self.starts));
         }

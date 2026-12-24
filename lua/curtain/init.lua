@@ -9,6 +9,7 @@ local M = {}
 ---@class curtain.Config
 ---@field service? string Path to the local curtain-service executable
 ---@field auto_attach? boolean
+---@field preview_highlight? boolean Tint the expression under the cursor in live previews
 ---@field offline? boolean Disable package downloads
 ---@field recovery? curtain.Recovery|(fun(buf:integer, path:string?):curtain.Recovery) Resolved at attachment; path is nil for virtual buffers
 ---@field inputs? table<string,string> String-valued sys.inputs
@@ -58,12 +59,14 @@ end
 local function configure(opts)
   local config = vim.tbl_extend('force', {
     auto_attach = true,
+    preview_highlight = false,
     offline = false,
     recovery = 'strict',
     inputs = vim.empty_dict(),
     service = service.default,
   }, opts or {})
   vim.validate('auto_attach', config.auto_attach, 'boolean')
+  vim.validate('preview_highlight', config.preview_highlight, 'boolean')
   vim.validate('offline', config.offline, 'boolean')
   vim.validate('recovery', config.recovery, function(value)
     return value == 'strict' or value == 'best_effort' or type(value) == 'function'
@@ -93,6 +96,12 @@ function M.setup(opts)
     session:stop()
   end
   overrides = {}
+  local function highlights()
+    if config.preview_highlight then
+      api.nvim_set_hl(0, 'CurtainPreviewHighlight', { default = true, link = 'DiagnosticError' })
+    end
+  end
+  highlights()
   local s = Session.new(config)
   session = s
   local group = api.nvim_create_augroup('Curtain', { clear = true })
@@ -158,6 +167,7 @@ function M.setup(opts)
     s:refresh(false)
   end)
   on('ColorScheme', function()
+    highlights()
     s:refresh(true)
   end)
   on({ 'VimResume', 'VimResized' }, function()

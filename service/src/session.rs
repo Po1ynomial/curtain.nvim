@@ -1,5 +1,5 @@
 //! Single-owner document coordinator. Parsing and revision checks are serial;
-//! no compiler, filesystem or renderer work runs on this thread.
+//! compilation, rendering and image publication run on workers.
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -43,6 +43,7 @@ struct Revision {
     snapshot: Option<Arc<Snapshot>>,
     prior_dependencies: HashSet<PathBuf>,
     recent: VecDeque<(Key, Outcome)>,
+    highlights: VecDeque<(Key, Outcome)>,
 }
 
 struct Demand {
@@ -52,29 +53,39 @@ struct Demand {
 
 struct Target {
     index: usize,
+    byte: Option<usize>,
     key: Key,
     priority: Priority,
 }
 
 impl Demand {
     fn new(id: Id, document: &Document, mut items: Vec<Item>) -> Result<Self, &'static str> {
-        let indices: HashMap<_, _> = document
-            .objects()
-            .iter()
-            .enumerate()
-            .map(|(index, object)| (object.id, index))
-            .collect();
-        items.sort_by_key(|item| item.priority);
+        items.sort_by_key(|item| (item.priority, item.key.cursor.is_some()));
+        let mut has_cursor = false;
         let mut seen = HashSet::new();
         let mut pending = VecDeque::new();
         for Item { key, priority } in items {
             if !(1..=4094).contains(&key.width_pt) || !(1..=256).contains(&key.size_pt) {
                 return Err("expected width_pt in 1..4094 and size_pt in 1..256");
             }
-            let &index = indices.get(&key.object).ok_or("unknown object id")?;
+            let index = document.index(key.object).ok_or("unknown object id")?;
+            let byte = if let Some(cursor) = key.cursor {
+                if has_cursor || priority != Priority::Preview {
+                    return Err("only one cursor on the active preview is supported");
+                }
+                has_cursor = true;
+                Some(
+                    document
+                        .cursor_byte(index, cursor.row, cursor.col)
+                        .ok_or("invalid preview cursor")?,
+                )
+            } else {
+                None
+            };
             if seen.insert(key) {
                 pending.push_back(Target {
                     index,
+                    byte,
                     key,
                     priority,
                 });
@@ -183,10 +194,12 @@ impl Entry {
         }
         self.demand = Some(demand);
         let recent = std::mem::take(&mut self.state.recent);
-        for (key, outcome) in &recent {
+        let highlights = std::mem::take(&mut self.state.highlights);
+        for (key, outcome) in recent.iter().chain(&highlights) {
             self.deliver(out, *key, outcome)?;
         }
         self.state.recent = recent;
+        self.state.highlights = highlights;
         Ok(())
     }
 }
@@ -377,12 +390,33 @@ impl Session {
         entry.last_dispatch = self.dispatch;
         entry.state.running = true;
         let stamp = entry.stamp;
-        let task = if let Some(snapshot) = &entry.state.snapshot {
-            let target = &entry.demand.as_ref().unwrap().pending[0];
+        let target = &entry.demand.as_ref().unwrap().pending[0];
+        let task = if let Some(byte) = target.byte {
+            // A cursor is only a decoration of an existing result. If that
+            // layout was evicted, never recompile just to recover its spans.
+            let plain = Key {
+                cursor: None,
+                ..target.key
+            };
+            let layout = entry
+                .state
+                .recent
+                .iter()
+                .find_map(|(key, result)| match result {
+                    Outcome::Ready { layout, .. } if *key == plain => layout.clone(),
+                    _ => None,
+                });
+            Task::Highlight {
+                key: target.key,
+                byte,
+                layout,
+            }
+        } else if let Some(snapshot) = &entry.state.snapshot {
             Task::Render {
                 snapshot: snapshot.clone(),
                 index: target.index,
                 key: target.key,
+                keep_layout: entry.settings.preview_highlight,
             }
         } else {
             let mut input = Compile {
@@ -423,12 +457,30 @@ impl Session {
             Ok(Output::Compiled(snapshot)) => entry.state.snapshot = Some(snapshot),
             Ok(Output::Rendered(key, outcome)) => {
                 entry.deliver(out, key, &outcome)?;
-                entry.state.recent.push_back((key, outcome));
-                if entry.state.recent.len() > 256 {
-                    entry.state.recent.pop_front();
+                let (cache, capacity) = if key.cursor.is_some() {
+                    (&mut entry.state.highlights, 4)
+                } else {
+                    // A placement may be rendered again after eviction, even
+                    // from a new world. Never reuse a tint of its old frame.
+                    entry
+                        .state
+                        .highlights
+                        .retain(|(k, _)| Key { cursor: None, ..*k } != key);
+                    (&mut entry.state.recent, 256)
+                };
+                cache.push_back((key, outcome));
+                if cache.len() > capacity {
+                    cache.pop_front();
                 }
             }
             Err(error) => {
+                // Decoration failures are transient. Leave the base visible,
+                // let other placements finish, and don't cache the failure.
+                if let Some(key) = key
+                    && key.cursor.is_some()
+                {
+                    return entry.deliver(out, key, &Outcome::Unavailable);
+                }
                 if let Some(demand) = &entry.demand
                     && key.is_none_or(|k| demand.pending.iter().any(|t| t.key == k))
                 {

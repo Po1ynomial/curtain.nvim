@@ -45,7 +45,9 @@ Rebuild the renderer if Curtain reports an incompatible service after updating. 
 
 ## Configuration
 
-No configuration is required. To prevent Typst package downloads, set `opts = { offline = true }` in the plugin spec. See `:help curtain` for all options and Lua functions.
+No configuration is required. To prevent Typst package downloads, set `opts = { offline = true }` in the plugin spec.
+
+Set `preview_highlight = true` to highlight the expression under the cursor in live previews. This works where Typst preserves the expression's source location. See `:help curtain` for details and all options.
 
 ## Acknowledgements
 

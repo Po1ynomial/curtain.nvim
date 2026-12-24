@@ -23,7 +23,7 @@ end
 
 local function run()
   local text = report()
-  assert(text:find('protocol v3') and text:find(binary, 1, true), text)
+  assert(text:find('protocol v4') and text:find(binary, 1, true), text)
   assert(text:find(cache, 1, true) and not vim.uv.fs_stat(cache), text)
   assert(text:find('Rendering disabled'), text)
 

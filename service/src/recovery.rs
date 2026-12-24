@@ -107,10 +107,14 @@ fn finish(
         let equations = discover(current);
         for candidate in &mut snapshot.candidates {
             let range = candidate.range.clone();
-            candidate.span = enclosing(&equations, &range)
+            if let Some(eq) = enclosing(&equations, &range)
                 .filter(|eq| eq.range == range && eq.block == candidate.block)
                 .filter(|_| original.text()[range.clone()] == current.text()[range.clone()])
-                .map_or(Span::detached(), |eq| eq.span);
+            {
+                *candidate = eq.clone();
+            } else {
+                candidate.span = Span::detached();
+            }
         }
         snapshot.captures.remove(&Span::detached());
     }

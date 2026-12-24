@@ -3,6 +3,7 @@ pub mod asset;
 mod capture;
 pub mod discover;
 pub mod document;
+pub mod highlight;
 mod recovery;
 mod trace;
 pub mod world;

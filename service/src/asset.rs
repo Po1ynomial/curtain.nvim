@@ -40,6 +40,37 @@ pub struct Image {
     pub height: u32,
 }
 
+/// Cursor variants belong only to the current revision's small result
+/// cache. Never publish them into the persistent, content-addressed store.
+#[derive(Clone, serde::Serialize)]
+pub struct Variant {
+    #[serde(flatten)]
+    image: Image,
+    #[serde(skip)]
+    _file: Arc<tempfile::TempPath>,
+}
+
+impl Variant {
+    pub fn write(image: tiny_skia::Pixmap) -> io::Result<Self> {
+        let parent = std::env::var_os("CURTAIN_PREVIEW_PARENT")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .unwrap_or_else(std::env::temp_dir);
+        let mut file = tempfile::Builder::new()
+            .suffix(".png")
+            .tempfile_in(parent)?;
+        file.write_all(&image.encode_png().map_err(io::Error::other)?)?;
+        Ok(Self {
+            image: Image {
+                path: file.path().to_owned(),
+                width: image.width(),
+                height: image.height(),
+            },
+            _file: Arc::new(file.into_temp_path()),
+        })
+    }
+}
+
 impl Store {
     /// `root` is the absolute, user-controlled curtain cache directory.
     pub fn new(root: PathBuf) -> io::Result<Self> {

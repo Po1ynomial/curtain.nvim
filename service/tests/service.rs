@@ -26,7 +26,10 @@ impl Drop for Client {
 impl Client {
     fn start() -> Self {
         let dir = tempfile::tempdir().unwrap();
+        let previews = dir.path().join("previews");
+        fs::create_dir(&previews).unwrap();
         let mut child = Command::new(env!("CARGO_BIN_EXE_curtain-service"))
+            .env("CURTAIN_PREVIEW_PARENT", previews)
             .args(["--cache-dir"])
             .arg(dir.path().join("cache"))
             .stdin(Stdio::piped())
@@ -51,7 +54,7 @@ impl Client {
         };
         let ready = client.read();
         assert_eq!(ready["event"], "ready");
-        assert_eq!(ready["v"], 3);
+        assert_eq!(ready["v"], 4);
         assert!(ready["id"].is_null());
         client
     }
@@ -66,7 +69,7 @@ impl Client {
         self.seq += 1;
         command["id"] = json!(self.seq);
         if command.get("v").is_none() {
-            command["v"] = json!(3);
+            command["v"] = json!(4);
         }
         writeln!(self.child.stdin.as_mut().unwrap(), "{command}").unwrap();
         self.seq
@@ -78,7 +81,7 @@ impl Client {
         loop {
             let event = self.read();
             assert!(event["id"] == id || event["id"].is_null(), "{event}");
-            assert_eq!(event["v"], 3);
+            assert_eq!(event["v"], 4);
             assert_ne!(event["event"], "error", "{event}");
             if event["event"] == "done" {
                 assert_eq!(event["id"], id);
@@ -129,11 +132,165 @@ fn demand(objects: &Value) -> Value {
 
 fn png(event: &Value) -> Vec<u8> {
     assert_eq!(event["status"], "ready", "{event}");
+    pixels(event)
+}
+
+fn pixels(event: &Value) -> Vec<u8> {
     let bytes = fs::read(event["asset"]["path"].as_str().unwrap()).unwrap();
     let pixels = tiny_skia::Pixmap::decode_png(&bytes).unwrap();
     assert_eq!(event["asset"]["width"], pixels.width());
     assert_eq!(event["asset"]["height"], pixels.height());
     pixels.take()
+}
+
+fn with_highlight(c: &mut Client, text: &str) -> Value {
+    c.request(json!({"op":"open","doc":1,"revision":1,"root":c.dir.path(),
+        "text":text,"settings":{"offline":true,"preview_highlight":true}}))
+        .remove(0)
+}
+
+fn cursor(index: &Value, row: usize, col: usize, insert: bool) -> Value {
+    let mut request = demand(index);
+    request["items"][0]["priority"] = json!("preview");
+    request["items"][0]["cursor"] = json!({"row":row,"col":col,"insert":insert,"color":[255,0,0]});
+    request
+}
+
+#[test]
+fn fraction_arguments_and_call_select_distinct_ink_on_the_original_canvas() {
+    let mut c = Client::start();
+    let index = with_highlight(&mut c, "α $frac(a, b)$");
+    let plain = c.render(&index);
+    let original = png(&plain);
+    let mut mask = |prefix: &str| {
+        let reply = c.request(cursor(&index, 0, prefix.len(), false)).remove(0);
+        assert_eq!(reply["asset"]["width"], plain["asset"]["width"]);
+        assert_eq!(reply["asset"]["height"], plain["asset"]["height"]);
+        pixels(&reply)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(original.as_chunks::<4>().0)
+            .enumerate()
+            .filter_map(|(i, (pixel, base))| {
+                // Antialiasing can round coverage differently for red and black.
+                assert_eq!(pixel[3] == 0, base[3] == 0);
+                if pixel == base {
+                    return None;
+                }
+                assert_eq!(*pixel, [pixel[3], 0, 0, pixel[3]]);
+                Some(i)
+            })
+            .collect::<Vec<_>>()
+    };
+    let numerator = mask("α $frac(");
+    let denominator = mask("α $frac(a, ");
+    let whole = mask("α $");
+    assert!(numerator.last().unwrap() < denominator.first().unwrap());
+    assert!(whole.len() > numerator.len() + denominator.len()); // includes the rule
+    assert_eq!(
+        whole.len(),
+        original
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[3] > 0)
+            .count()
+    );
+    assert_eq!(png(&c.render(&index)), original);
+}
+
+#[test]
+fn cursor_columns_use_utf8_bytes_and_only_fall_back_one_character() {
+    let mut c = Client::start();
+    let index = with_highlight(&mut c, "$\nβ  + alpha\n$");
+    c.render(&index);
+    c.error(cursor(&index, 1, 1, false), "invalid_demand");
+    let beta = pixels(&c.request(cursor(&index, 1, 0, false))[0]);
+    let left = c.request(cursor(&index, 1, 2, true)).remove(0);
+    assert_eq!(beta, pixels(&left));
+    assert!(left["valid_cols"][1].as_u64().unwrap() <= 3);
+    for (col, insert) in [(2, false), (3, true)] {
+        let space = c.request(cursor(&index, 1, col, insert)).remove(0);
+        assert!(space["asset"].is_null());
+    }
+    let alpha = c.request(cursor(&index, 1, 7, false)).remove(0);
+    assert_ne!(pixels(&alpha), beta);
+    assert_eq!(
+        pixels(&alpha),
+        pixels(&c.request(cursor(&index, 1, 6, false))[0])
+    );
+}
+
+#[test]
+fn attachment_includes_both_operands_but_an_unused_argument_has_no_ink() {
+    let mut c = Client::start();
+    let index = with_highlight(&mut c, "#let fixed(x) = $z$\n$ x^2 + fixed(y) $");
+    c.render(&index);
+    let mut red = |col| {
+        let image = pixels(&c.request(cursor(&index, 1, col, false))[0]);
+        image
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[0] > 0)
+            .collect::<Vec<_>>()
+    };
+    let base = red(2);
+    let exponent = red(4);
+    let both = red(3);
+    assert!(base != exponent && base.contains(&true) && exponent.contains(&true));
+    assert!(
+        both.iter()
+            .enumerate()
+            .all(|(i, &pixel)| pixel == (base[i] || exponent[i]))
+    );
+    let argument = c.request(cursor(&index, 1, 14, false)).remove(0);
+    assert!(argument["asset"].is_null());
+}
+
+#[test]
+fn temporary_image_failure_preserves_placements_and_allows_retry() {
+    let mut c = Client::start();
+    let index = with_highlight(&mut c, "$x$ and $y$");
+    let base = png(&c.render(&index));
+    let tint = cursor(&index, 0, 1, false);
+    let mut request = tint.clone();
+    let mut neighbor = demand(&index)["items"][0].clone();
+    neighbor["object"] = index["objects"][1]["id"].clone();
+    request["items"].as_array_mut().unwrap().push(neighbor);
+    let previews = c.dir.path().join("previews");
+    fs::remove_dir(&previews).unwrap();
+    let replies = c.request(request);
+    assert_eq!(replies[0]["status"], "unavailable");
+    png(&replies[1]);
+    assert_eq!(png(&c.render(&index)), base);
+    fs::create_dir(&previews).unwrap();
+    assert_ne!(pixels(&c.request(tint)[0]), base);
+}
+
+#[test]
+fn cursor_motion_cannot_mix_new_disk_contents_with_a_cached_placement() {
+    let mut c = Client::start();
+    let data = c.dir.path().join("n.txt");
+    fs::write(&data, "1").unwrap();
+    let index = with_highlight(&mut c, "$ x + #read(\"n.txt\") $");
+    let plain = png(&c.render(&index));
+    fs::write(&data, "123456789").unwrap();
+    c.open(2, "unrelated.typ", "text"); // retires the world, not this placement
+    let reply = c.request(cursor(&index, 0, 2, false)).remove(0);
+    let colored = pixels(&reply);
+    assert_ne!(plain, colored);
+    assert!(
+        plain
+            .iter()
+            .skip(3)
+            .step_by(4)
+            .eq(colored.iter().skip(3).step_by(4))
+    );
+    let path = std::path::Path::new(reply["asset"]["path"].as_str().unwrap());
+    c.request(json!({"op":"close","doc":1}));
+    assert!(!path.exists());
 }
 
 #[test]

@@ -3,11 +3,13 @@
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use curtain_service::{
     Origin, Recovery,
-    asset::Asset,
+    asset::{Asset, Variant},
     document::{Incomplete, Object},
+    highlight::Layout,
 };
 use serde::{Deserialize, Serialize};
 
@@ -15,7 +17,7 @@ use serde::{Deserialize, Serialize};
 /// including changes to field semantics and defaults. Compatible additions and
 /// internal rendering changes don't require a bump. Update the Lua client and
 /// protocol tests together.
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 pub type Id = u64;
 
 #[derive(Deserialize)]
@@ -77,6 +79,7 @@ pub struct Settings {
     pub offline: bool,
     pub recovery: Recovery,
     pub foreground: [u8; 3],
+    pub preview_highlight: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
@@ -95,6 +98,17 @@ pub struct Key {
     pub size_pt: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cell: Option<curtain_service::Cell>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<Cursor>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, Eq, PartialEq, Hash)]
+#[serde(deny_unknown_fields)]
+pub struct Cursor {
+    pub row: usize,
+    pub col: usize,
+    pub insert: bool,
+    pub color: [u8; 3],
 }
 
 #[derive(Deserialize)]
@@ -115,7 +129,17 @@ pub struct Stamp {
 #[derive(Clone, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Outcome {
-    Ready { asset: Asset, origin: Origin },
+    Ready {
+        asset: Asset,
+        origin: Origin,
+        #[serde(skip)]
+        layout: Option<Arc<Layout>>,
+    },
+    Highlight {
+        valid_cols: [usize; 2],
+        #[serde(skip_serializing_if = "Option::is_none")]
+        asset: Option<Variant>,
+    },
     Unavailable,
 }
 

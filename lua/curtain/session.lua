@@ -28,7 +28,9 @@ local View = require('curtain.view')
 ---@field splice? curtain.Splice|false Single-line byte edit, or false for a batch
 ---@field generation? integer
 ---@field objects? curtain.Object[]
----@field last? curtain.LastPreview Last successful full image
+---@field last? curtain.LastPreview Last successful uncolored full image
+---@field preview_highlight boolean
+---@field selection? {key:string, cursor:table, columns:integer[]}
 ---@field assets table<string,curtain.Rendering|false>
 ---@field renders table<integer,integer> Object ID to render revision
 ---@field wanted table<string,table>
@@ -77,7 +79,7 @@ end
 local function invalidate(doc)
   doc.splice = nil
   doc.objects, doc.generation, doc.requested, doc.demand = nil, nil, nil, nil
-  doc.assets, doc.renders = {}, {}
+  doc.assets, doc.renders, doc.selection = {}, {}, nil
   if doc.last then
     doc.last.incomplete = nil
   end
@@ -111,6 +113,7 @@ function Session:open(doc)
     revision = doc.revision,
     settings = {
       offline = self.config.offline,
+      preview_highlight = doc.preview_highlight,
       foreground = foreground(),
       inputs = self.config.inputs,
       recovery = doc.recovery == 'best_effort' and 'best_effort' or nil,
@@ -187,6 +190,9 @@ function Session:receive(event)
     local key = View.key(event)
     if not doc.wanted[key] then
       return
+    end
+    if event.valid_cols then
+      doc.selection = { key = View.geometry(event), cursor = event.cursor, columns = event.valid_cols }
     end
     doc.assets[key] = event.asset or false
     if event.asset then
@@ -309,6 +315,7 @@ function Session:attach(buf)
     path = path,
     root = vim.fs.normalize(root, { expand_env = false }),
     recovery = recovery,
+    preview_highlight = self.config.preview_highlight,
     assets = {},
     renders = {},
     wanted = {},
